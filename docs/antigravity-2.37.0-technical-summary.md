@@ -1,7 +1,7 @@
-# Antigravity 2.37.0 技术分析总结（补丁维护与后续开发基线）
+# Antigravity APP 2.37.0 技术分析总结（补丁维护与后续开发基线）
 
 > **采样日期**：2026-12-02  
-> **目标样本**：Windows x64 `Antigravity 2.37.0`（本地实机安装目录 `C:\Users\Administrator\AppData\Local\Programs\antigravity`）  
+> **目标样本**：Windows x64 `Antigravity APP 2.37.0`（本地实机安装目录 `C:\Users\Administrator\AppData\Local\Programs\antigravity`）  
 > **对应 Patcher 基线**：`AvenCores-open-antigravity-patcher` v1.3.9（`HEAD 8d4f941`，已合入上游 PR #12）  
 > **分析方式**：纯只读静态分析（PE 节表、Go `pclntab`、`.rdata` Protobuf 描述符、`app.asar` 解包），未修改安装目录或运行中进程。
 
@@ -179,7 +179,9 @@ flowchart TD
 
 ## 5. 后续补丁开发的准备与工程改进清单
 
-### 5.1 现有 Patcher 代码中的待改进点
+### 5.1 当时（v1.3.9）的待改进点与后续落地情况
+
+> **注（v1.4.0 更新）**：下述四项改进已在 v1.3.10–v1.4.0 中完成落地（含主菜单 `partial` 细分状态提示、PE/ELF/Mach-O 可执行区段只读保护及端到端合成样本测试）；关于 `agy` CLI 双链路与多门控分析详见 [agy-cli-technical-summary.md](./agy-cli-technical-summary.md)。
 
 1. **CLI 主屏状态区分 `partial`**：
    - 现状：[cli.py](../source/patcher/cli.py#L256-L258) 仅调用 `is_mgr_patched()`（布尔值），导致本机 `partial` 状态在主菜单被笼统显示为 `not patched`。
@@ -198,7 +200,7 @@ flowchart TD
 
 ### 5.2 后续新版本（2.38+）升级时的标准排查流程
 
-当 Antigravity 发布新版本导致现有补丁提示 `signature not found` 或认证仍被拦截时，可按以下只读排查步骤定位变化：
+当 Antigravity APP 发布新版本导致现有补丁提示 `signature not found` 或认证仍被拦截时，可按以下只读排查步骤定位变化：
 
 1. **提取基础信息**：读取 `resources/app.asar` 中的 `package.json` 版本与 `resources/app-update.yml`，检查 `resources/bin/language_server.exe` 大小、PE 节表与 Go 版本。
 2. **检查 Gate 1 唯一性**：在 `language_server.exe` 中用 `MANAGER_GATE.resolve()` 测试是否唯一命中；若未命中，解析 Go `pclntab`（magic `0xfffffff1`）查找 `(*PersonalAuthValidator).Validate` 及其调用的 `ValidateAndOnboardAccount`，对比 `HasValidAuth` 结构体字段偏移与分支指令变化（x64 / arm64 均需确认）。

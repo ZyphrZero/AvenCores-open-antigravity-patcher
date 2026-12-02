@@ -149,7 +149,7 @@ def find_portable_candidates(search_type="ide"):
                        os.path.exists(os.path.join(dirpath, "resources", "app1.asar")):
                         if dirpath not in candidates:
                             candidates.append(dirpath)
-                            label = "Antigravity"
+                            label = "Antigravity APP"
                             try:
                                 ok(f"Found portable {label} at: {dirpath}")
                             except Exception:

@@ -145,7 +145,7 @@ def check_antigravity_version(asar_path):
 
 
 def check_manager_version(manager_path):
-    """Detect and validate Antigravity version from sibling app.asar or versioned server directory."""
+    """Detect and validate Antigravity APP version from sibling app.asar or versioned server directory."""
     asar_path = find_asar_relative_to_manager(manager_path)
     if asar_path:
         return check_antigravity_version(asar_path)
@@ -526,7 +526,7 @@ def do_patch_manager(path):
 
     if not path or not os.path.isfile(path):
         from patcher.cli import offer_download_and_block
-        offer_download_and_block("Antigravity 2.0")
+        offer_download_and_block("Antigravity APP")
         return
 
     hash_before = file_hash(path)
@@ -537,11 +537,11 @@ def do_patch_manager(path):
     if ver_status == VersionStatus.TOO_OLD:
         err(f"Unsupported version: {ver_str}")
         err(f"Minimum required: {MIN_ANTIGRAVITY_VERSION}")
-        hint("Please update Antigravity and try again.")
+        hint("Please update Antigravity APP and try again.")
         if not confirmed("Proceed anyway?"):
             return
     elif ver_status == VersionStatus.NOT_FOUND:
-        warn("Could not detect Antigravity version (app.asar or versioned path not found).")
+        warn("Could not detect Antigravity APP version (app.asar or versioned path not found).")
         if not confirmed("Proceed without version check?"):
             return
     elif ver_status == VersionStatus.PARSE_ERROR:
@@ -559,8 +559,8 @@ def do_patch_manager(path):
     for attempt in range(2):
         if is_locked(path):
             if attempt == 0:
-                warn("Binary is locked (Antigravity Manager is running).")
-                if confirmed("Would you like to automatically close running Antigravity processes and retry?"):
+                warn("Binary is locked (Antigravity APP is running).")
+                if confirmed("Would you like to automatically close running Antigravity APP processes and retry?"):
                     terminate_processes(["Antigravity", "Antigravity IDE", "antigravity", "antigravity-ide", "language_server"])
                     import time
                     time.sleep(1.5)
@@ -582,7 +582,7 @@ def do_patch_manager(path):
                 client_state = _client_gate_state(d, protected)
                 combined = _combine_manager_status(kind, client_state)
                 if combined == "patched":
-                    hint("Antigravity Manager already patched (auth + client gate).")
+                    hint("Antigravity APP already patched (auth + client gate).")
                     if not confirm_with_captcha("Apply patch anyway?"):
                         return
                     force_repatch = True
@@ -599,11 +599,11 @@ def do_patch_manager(path):
             err(f"Backup error: {e}")
             if sys.platform == "darwin":
                 hint("macOS blocked writing inside Antigravity.app (Errno 1 Operation not permitted).")
-                hint("Close Antigravity, then re-run the patcher with sudo:")
+                hint("Close Antigravity APP, then re-run the patcher with sudo:")
                 hint("  sudo python main.py   (or sudo ./Open_AG_Patcher)")
                 hint("If it still fails: ls -lO shows 'uchg' flag -> patcher already tried 'chflags nouchg'.")
             else:
-                hint("No write access — re-run as admin/root and close Antigravity first.")
+                hint("No write access — re-run as admin/root and close Antigravity APP first.")
             handle_patch_failure()
             return
 
@@ -659,7 +659,7 @@ def do_patch_manager(path):
                     continue
             err(f"Write error (Permission denied): {e}")
             if sys.platform == "darwin":
-                hint("Close Antigravity and re-run with sudo: sudo python main.py")
+                hint("Close Antigravity APP and re-run with sudo: sudo python main.py")
             handle_patch_failure()
             return
         except OSError as e:
@@ -710,7 +710,7 @@ def do_patch_manager(path):
         panel_rows.append(("Before", f"{hash_before[:8]}...{hash_before[56:]}"))
         panel_rows.append(("After", f"{hash_after[:8]}...{hash_after[56:]}"))
     print_panel("PATCH COMPLETE", panel_rows)
-    hint("Restart Antigravity for the changes to take effect.")
+    hint("Restart Antigravity APP for the changes to take effect.")
 
 
 def do_restore_manager(path):
@@ -734,9 +734,9 @@ def do_restore_manager(path):
     if bak_size != cur_size:
         warn(
             f"Backup size ({format_bytes(bak_size)}) differs from current binary "
-            f"({format_bytes(cur_size)}) — backup may belong to an older Antigravity version!"
+            f"({format_bytes(cur_size)}) — backup may belong to an older Antigravity APP version!"
         )
-        warn("Restoring a mismatched binary can prevent Antigravity from starting.")
+        warn("Restoring a mismatched binary can prevent Antigravity APP from starting.")
         if not confirmed("Restore mismatched backup anyway?"):
             hint("Restore cancelled.")
             return
@@ -748,14 +748,14 @@ def do_restore_manager(path):
             hint("Restore cancelled.")
             return
     elif bak_status == "unknown":
-        warn("Backup file does not match known Antigravity Manager signatures.")
+        warn("Backup file does not match known Antigravity APP signatures.")
         if not confirmed("Restore unverified backup anyway?"):
             hint("Restore cancelled.")
             return
 
     status, _ = get_status(path)
     if status not in ("patched", "partial"):
-        warn("Manager is currently not patched — skipping restore.")
+        warn("Antigravity APP is currently not patched — skipping restore.")
         if not confirmed("Restore from backup anyway?"):
             hint("Restore cancelled.")
             return
@@ -764,7 +764,7 @@ def do_restore_manager(path):
         err("Binary is locked — close the app first.")
         return
 
-    if not confirmed("Restore Manager from backup?"):
+    if not confirmed("Restore Antigravity APP from backup?"):
         hint("Restore cancelled.")
         return
 

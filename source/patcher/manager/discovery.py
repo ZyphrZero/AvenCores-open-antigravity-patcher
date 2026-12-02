@@ -146,7 +146,7 @@ def _looks_like_antigravity_ls(path):
 
 
 def find_manager_binary():
-    """Locate the Antigravity 2.0 language_server binary across desktop, WSL/Remote, and portable installs."""
+    """Locate the Antigravity APP language_server binary across desktop, WSL/Remote, and portable installs."""
     rel = os.path.join("resources", "bin", "language_server" + (".exe" if os.name == "nt" else ""))
     cands = []
 
@@ -179,7 +179,7 @@ def find_manager_binary():
         if remote_bins:
             return remote_bins[0]
 
-    # 3. PATH lookup if it belongs to Antigravity (avoid hijacking unrelated LSP binaries)
+    # 3. PATH lookup if it belongs to Antigravity APP (avoid hijacking unrelated LSP binaries)
     w = shutil.which("language_server")
     if w and _looks_like_antigravity_ls(w):
         return w

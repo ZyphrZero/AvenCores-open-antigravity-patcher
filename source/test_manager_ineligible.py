@@ -1,4 +1,4 @@
-"""Unit and integration tests for Antigravity Manager (2.35.1+ / 2.37.0+) patching,
+"""Unit and integration tests for Antigravity APP (2.35.1+ / 2.37.0+) patching,
 executable-section protection, atomic replacement, WSL/Remote discovery, and updater.
 
 Run from the source directory:

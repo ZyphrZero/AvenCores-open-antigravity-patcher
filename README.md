@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-555555?style=for-the-badge)](#环境要求)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](./LICENSE)
 
-面向 **Antigravity 2.0 (Manager)**、**Antigravity IDE**、**Antigravity CLI (`agy`)** 与 **Google Antigravity VS Code 扩展** 的开源客户端地区/资格检查补丁工具，支持备份与一键还原。
+面向 **Antigravity APP**、**Antigravity IDE**、**Antigravity CLI (`agy`)** 与 **Google Antigravity VS Code 扩展** 的开源客户端地区/资格检查补丁工具，支持备份与一键还原。
 
 </div>
 
@@ -23,8 +23,8 @@
   - [命令行运行](#命令行运行)
   - [macOS 使用说明](#macos-使用说明)
 - [补丁原理](#-补丁原理)
-  - [Antigravity IDE (`main.js`)](#1-antigravity-ide-mainjs)
-  - [Antigravity 2.0 / Manager (`language_server`)](#2-antigravity-20--manager-language_server)
+  - [Antigravity IDE (`main.js` & 2.9+ 捆绑后端)](#1-antigravity-ide-mainjs--29-捆绑后端)
+  - [Antigravity APP (`language_server`)](#2-antigravity-app-language_server)
   - [Antigravity CLI (`agy`)](#3-antigravity-cli-agy)
   - [Google Antigravity VS Code 扩展](#4-google-antigravity-vs-code-扩展)
 - [自动发现与版本检测](#-自动发现与版本检测)
@@ -38,10 +38,10 @@
 
 ## 🌟 功能特性
 
-- **多目标自动发现**：自动扫描 Windows 注册表、标准安装目录及 `PATH`，定位 Antigravity 2.0、Antigravity IDE、Antigravity CLI (`agy`) 及 VS Code `google.google-antigravity` 扩展。
-- **Antigravity 2.0 / Manager (`language_server`) 双门控补丁**：
+- **多目标自动发现**：自动扫描 Windows 注册表、标准安装目录及 `PATH`，定位 Antigravity APP、Antigravity IDE、Antigravity CLI (`agy`) 及 VS Code `google.google-antigravity` 扩展。
+- **Antigravity APP (`language_server`) 双门控补丁**：
   - 基于 x86-64 / ARM64 机器码签名修补 `hasValidAuth=true`；
-  - 针对 **Antigravity 2.35.1+（已验证至 2.37.0）** 新增客户端门控 `ineligible -> inexigible`（10 字节等长替换，不改变文件大小和偏移）；
+  - 针对 **Antigravity APP 2.35.1+（已验证至 2.37.0）** 新增客户端门控 `ineligible -> inexigible`（10 字节等长替换，不改变文件大小和偏移）；
   - 支持 `partial`（半补丁）状态识别与增量补齐，重打补丁时自动保护原始 `.agybak` 备份不被覆盖。
 - **Antigravity IDE (`main.js` + 2.9+ 捆绑后端) 补丁**：绕过 `isGoogleInternal` 检查并自动清理 VS Code 字节码缓存；针对 **Antigravity IDE 2.9+** 同步修补内置扩展加载器（`extensions/agy/vscode/extension.js`）及捆绑后端 `~/.gemini/bin/agy`（同时解除 `hasValidAuth` 与 CLI 资格门控），支持 `--check-ide` / `--patch-ide` / `--restore-ide` 非交互命令。
 - **Antigravity CLI (`agy`) 全架构多门控补丁**：通过 `MultiGate` 在机器码层面移除 x86-64 / ARM64 的「Eligibility Check」拦截，完整覆盖 **CLI 1.5.21 / 1.5.22+**（Linux glibc/musl、macOS、Windows）：x86-64 同步修补 `IneligibilityFromResult` (`rax`)、`handleAuthResult.func1` (`rcx`) 与 `(*AuthStatus).EligibilityError`；ARM64 同步修补 `w1`/`w2`/`w4`/`w8` 与 `(*AuthStatus).EligibilityError`。
@@ -53,7 +53,7 @@
 
 ## 🚀 快速开始
 
-1. 先完全退出正在运行的 Antigravity IDE 或 Antigravity 2.0（Windows 也可在提示时由补丁工具自动结束相关进程）。
+1. 先完全退出正在运行的 Antigravity IDE 或 Antigravity APP（Windows 也可在提示时由补丁工具自动结束相关进程）。
 2. 运行已构建的可执行文件（或从源码启动），按提示授予管理员/root 权限。
 3. 在主菜单中选择对应的补丁或恢复项。
 
@@ -63,18 +63,18 @@
 | --- | --- | --- |
 | **PATCH** | | |
 | `1` | Antigravity IDE patch | 修补 Antigravity IDE 的 `main.js`（及 2.9+ 内置扩展与 `~/.gemini/bin/agy` 捆绑后端） |
-| `2` | Antigravity 2.0 patch | 修补 Antigravity Manager 的 `language_server`（`hasValidAuth` + 2.35.1+ `ineligible` 双门控） |
+| `2` | Antigravity APP patch | 修补 Antigravity APP 的 `language_server`（`hasValidAuth` + 2.35.1+ `ineligible` 双门控） |
 | `3` | Antigravity CLI (agy) patch | 修补 `agy` / `agy.exe` 二进制（移除 1.5.22+ 全平台 Eligibility Check） |
 | `4` | Antigravity VS Code Patch | 修补 `google.google-antigravity`（含 1.12/1.13+）的 `extension.js` 及 `~/.gemini/bin/agy` 后端 |
 | **RESTORE** | | |
 | `5` | Antigravity IDE | 从备份恢复原始 `main.js` |
-| `6` | Antigravity 2.0 | 从 `.agybak` 恢复原始 `language_server` |
+| `6` | Antigravity APP | 从 `.agybak` 恢复原始 `language_server` |
 | `7` | Antigravity CLI | 从 `.agybak` 恢复原始 `agy` / `agy.exe` |
 | `8` | Antigravity VS Code extension | 从 `.vscodebak` 恢复 `extension.js`（并可选恢复 `~/.gemini/bin` 二进制） |
 | **TOOLS** | | |
 | `9` | Check for updates | 检查 GitHub 最新版本 |
 | `10` | Open GitHub repository | 在浏览器中打开项目仓库 |
-| `11` | Select custom path | 手动指定 IDE / 2.0 / CLI / VS Code 扩展的目标路径 |
+| `11` | Select custom path | 手动指定 IDE / APP / CLI / VS Code 扩展的目标路径 |
 | `12` | About program | 查看程序版本与相关信息 |
 | **`0`** | **Exit** | 退出程序 |
 
@@ -155,27 +155,27 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 - **IDE 2.9+ 捆绑后端联动修补**：自 Antigravity IDE 2.9 起，内置扩展 `extensions/agy/vscode/extension.js` 会下载并拉起独立后端 `~/.gemini/bin/agy`。补丁在写入前会统一校验全部签名：为内置加载器注入 `.agybak` 存在性守卫（防止后台更新覆写已修补二进制），并对 `~/.gemini/bin/agy` 同时应用 `MANAGER_GATE`（`hasValidAuth=true`）与对应架构的 `CLI_GATE`。
 - **安全备份与缓存清理**：应用补丁后自动清理 `CachedData` 与 `Code Cache/js` 缓存目录；IDE 版本升级后重打补丁会自动将旧备份归档为 `main.js.bak.<timestamp>` 并保存新版纯净备份，可通过 **RESTORE → `5`**（或 `--restore-ide`）完整还原。
 
-### 2. Antigravity 2.0 / Manager (`language_server`)
+### 2. Antigravity APP (`language_server`)
 
-`language_server` / `language_server.exe` 是 Antigravity 2.0 的 Go 后端服务。补丁通过 `MultiGate` 同步处理两道门控：
+`language_server` / `language_server.exe` 是 Antigravity APP 的 Go 后端服务。补丁通过 `MultiGate` 同步处理两道门控：
 
 1. **Gate 1 — `hasValidAuth=true`（机器码签名修补）**
    - **x86-64**（Windows / Linux x64 / Intel Mac）：将 `cmp byte ptr [rax+8], 0; je short` 替换为 `mov byte ptr [rax+8], 1; nop; nop`（`\xc6\x40\x08\x01\x90\x90`）。
    - **ARM64**（Linux arm64 / Apple Silicon macOS）：将 `ldrb w3, [x0, #8]; tbz w3, #0, skip` 替换为 `mov w3, #1; strb w3, [x0, #8]`（`\x23\x00\x80\x52\x03\x20\x00\x39`）。
-2. **Gate 2 — `ineligible -> inexigible`（Antigravity 2.35.1+ 客户端门控）**
+2. **Gate 2 — `ineligible -> inexigible`（Antigravity APP 2.35.1+ 客户端门控）**
    - 从 2.35.1 起，即使 `hasValidAuth` 已被置为 `true`，客户端仍会因响应中的 `ineligible` 字段停止并报 `failure_kind=ineligible`。
    - 补丁将只读数据段中的全部 `ineligible` 字面量等长替换为 `inexigible`（10 字节 → 10 字节），保持 PE/ELF/Mach-O 大小和所有偏移不变；对不含该字面量的旧版本自动跳过。
    - **状态与备份保护**：若旧版补丁仅修补了 Gate 1，`get_status()` 会识别为 `partial`，再次执行 **PATCH → `2`** 会自动补全缺失门控并**保留已有的纯净 `.agybak`**，不会用半补丁文件覆盖原版备份。
 
-已验证的 Antigravity 2.0 版本参考（工具按签名动态定位，不硬编码偏移或次数）：
+已验证的 Antigravity APP 版本参考（工具按签名动态定位，不硬编码偏移或次数）：
 
-| Antigravity 版本 | `hasValidAuth` 偏移 (x64) | `ineligible` 出现次数 |
+| Antigravity APP 版本 | `hasValidAuth` 偏移 (x64) | `ineligible` 出现次数 |
 | --- | --- | --- |
 | `2.35.1` | `0x306462a` | 13 |
 | `2.35.2` | `0x306462a` | 13 |
 | `2.37.0` | `0x324f4aa` | 23 |
 
-> 关于 2.37.0 的 PE 布局、Go `pclntab` 调用链与 23 处 `.rdata` 偏移逐条审计，可参阅技术文档：[docs/antigravity-2.37.0-technical-summary.md](./docs/antigravity-2.37.0-technical-summary.md)。
+> 关于 Antigravity APP 2.37.0 的 PE 布局、Go `pclntab` 调用链与 23 处 `.rdata` 偏移逐条审计，可参阅技术文档：[docs/antigravity-2.37.0-technical-summary.md](./docs/antigravity-2.37.0-technical-summary.md)。
 
 ### 3. Antigravity CLI (`agy`)
 
@@ -190,6 +190,8 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
   - `CLI_GATE_ELIG_ERR_ARM64`（CLI 1.5.x+ `(*AuthStatus).EligibilityError`）：在函数入口写入 `mov x0, xzr; mov x1, xzr; ret`（`e0 03 1f aa e1 03 1f aa c0 03 5f d6`），与 x86-64 保持完全对等。
 - **内嵌 `language_server` 联动与数字签名说明**：若单体 `agy` 二进制内嵌了 `authclient.(*PersonalAuthValidator).Validate`（`1.5.21` / `1.5.22` 全平台均含），补丁会同步将其置为 `hasValidAuth=true`，覆盖 `agy remote-control`（Hub / 浏览器视图）与 `agy acp` 服务链路。注意官方 Windows 版 `agy.exe` 附带 `Google LLC` Authenticode 签名，修补后原数字签名失效（若系统启用了强制签名的 Smart App Control / AppLocker 策略，可通过 `.agybak` 还原）。
 - **半补丁保护与安全校验**：旧版单门控补丁过的二进制会被识别为 `partial`，重打补丁时仅补齐缺失门控并**保留原始纯净 `.agybak`**；通过 **RESTORE → `7`** 从 `.agybak` 还原。可使用 `test-agy/test_cli_releases.py` 对官方最新 CLI 全平台发布包进行回归校验。
+
+> 关于 `agy` CLI 1.5.21 / 1.5.22 的双链路认证架构、Go `pclntab` 符号表与跨平台多门控偏移基线，可参阅技术文档：[docs/agy-cli-technical-summary.md](./docs/agy-cli-technical-summary.md)。
 
 ### 4. Google Antigravity VS Code 扩展
 
@@ -209,7 +211,7 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 ### 目标查找顺序
 
 - **Antigravity IDE (`main.js`)**：命令行参数 → 当前目录 `./main.js` → 标准目录（Windows `%LOCALAPPDATA%\Programs\Antigravity IDE`；Linux `/usr/share/antigravity-ide`、`/opt/Antigravity IDE`；macOS `/Applications/Antigravity IDE.app`、`~/Applications/Antigravity IDE.app`）→ Windows 卸载注册表键 `{AA73B3E3-C6C8-45C8-B1DC-4AE56C751432}_is1`。
-- **Antigravity 2.0 (`language_server`)**：`PATH` → Windows 标准安装目录 / Scoop / 注册表、Linux `/opt` & `/usr` & `~/.local/share`、macOS `/Applications` & `~/Applications` 下的 `resources/bin/language_server(.exe)`；多个版本并存时按修改时间选择最新。
+- **Antigravity APP (`language_server`)**：`PATH` → Windows 标准安装目录 / Scoop / 注册表、Linux `/opt` & `/usr` & `~/.local/share`、macOS `/Applications` & `~/Applications` 下的 `resources/bin/language_server(.exe)`；多个版本并存时按修改时间选择最新。
 - **Antigravity CLI (`agy`)**：命令行参数 / 自定义路径 → `PATH` → Windows 标准目录与 Scoop、POSIX `/usr/local/bin`、`/opt/antigravity/bin`、`~/.local/bin` 等。
 - **VS Code 扩展 (`extension.js`)**：`VSCODE_EXTENSIONS` 环境变量或 `~/.vscode/extensions`、`~/.vscode-insiders/extensions`、`~/.vscode-oss/extensions`、`~/.vscode-server/extensions` 等目录下的最新 `google.google-antigravity-*`。
 
@@ -217,7 +219,7 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 
 | 目标 / 平台 | 检测方式 | 最低版本要求 |
 | --- | --- | --- |
-| **Antigravity 2.0** | 读取 `app.asar` 内 `package.json` 的 `version`（或 `.antigravity-server/bin/<ver>`） | `>= 2.15.0` |
+| **Antigravity APP** | 读取 `app.asar` 内 `package.json` 的 `version`（或 `.antigravity-server/bin/<ver>`） | `>= 2.15.0` |
 | **Antigravity IDE（全平台）** | 优先读取目标目录 `product.json` 的 `ideVersion`，回退至 Windows 注册表 / `Info.plist` / `dpkg` / `rpm` | `>= 2.5.5` |
 
 ---
@@ -249,7 +251,7 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 ### 4. `HTTP 429 Too Many Requests` / `RESOURCE_EXHAUSTED`
 配额/会话缓存受限时，可重置客户端数据目录以获取新会话，并选择性保留聊天记录（不要复制旧 `settings.json`）：
 
-> 提示：Antigravity 2.0 数据目录名为 `Antigravity`，Antigravity IDE 为 `Antigravity IDE`，请按实际目录名替换。
+> 提示：Antigravity APP 数据目录名为 `Antigravity`，Antigravity IDE 为 `Antigravity IDE`，请按实际目录名替换。
 
 - **Windows (PowerShell)**：完全退出应用后执行：
   ```powershell
@@ -285,7 +287,7 @@ python -m venv .venv
 # Linux / macOS: source .venv/bin/activate
 pip install -r requirements.txt
 
-# 运行 Manager 客户端门控单元测试
+# 运行 Antigravity APP 客户端门控单元测试
 python -m unittest test_manager_ineligible -v
 
 # 在仓库根目录运行 IDE、捆绑后端与 CLI 多门控单元测试
@@ -326,19 +328,20 @@ python -m unittest discover -s test-agy -v
 ├── README_EN.md                               # English documentation
 ├── LICENSE                                    # GPL-3.0 许可证
 ├── docs/
-│   └── antigravity-2.37.0-technical-summary.md # Antigravity 2.37.0 深度技术分析与维护基线
+│   ├── agy-cli-technical-summary.md           # Antigravity CLI (agy) 双链路架构与多门控技术总结
+│   └── antigravity-2.37.0-technical-summary.md # Antigravity APP 2.37.0 深度技术分析与维护基线
 ├── source/
 │   ├── main.py                                # 入口（权限检查与 CLI 启动）
 │   ├── requirements.txt                       # 运行与构建依赖
 │   ├── build.txt                              # 各平台 PyInstaller 构建命令
 │   ├── version.txt                            # Windows PE 版本资源信息
 │   ├── icon.ico                               # 应用图标
-│   ├── test_manager_ineligible.py             # Manager 2.35.1+ 客户端门控单元测试
+│   ├── test_manager_ineligible.py             # Antigravity APP 2.35.1+ 客户端门控单元测试
 │   └── patcher/
 │       ├── constants.py                       # 版本号、最低版本与常量定义
 │       ├── cli.py                             # 交互式菜单与控制台流程
 │       ├── ide/                               # Antigravity IDE (main.js、2.9+ 捆绑后端与直连 CLI 命令)
-│       ├── manager/                           # Antigravity 2.0 (language_server) 发现与双门控修补
+│       ├── manager/                           # Antigravity APP (language_server) 发现与双门控修补
 │       ├── agy/                               # Antigravity CLI (agy) 发现与机器码修补
 │       ├── vscode/                            # VS Code 扩展与 ~/.gemini/bin 修补
 │       └── utils/                             # 提权、原子替换、重签名、备份哈希与更新检查

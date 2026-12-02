@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-555555?style=for-the-badge)](#requirements)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](./LICENSE)
 
-An open-source client-side eligibility/region-gate patcher for **Antigravity 2.0 (Manager)**, **Antigravity IDE**, **Antigravity CLI (`agy`)**, and the **Google Antigravity VS Code extension**, with automatic backups and one-click restore.
+An open-source client-side eligibility/region-gate patcher for **Antigravity APP**, **Antigravity IDE**, **Antigravity CLI (`agy`)**, and the **Google Antigravity VS Code extension**, with automatic backups and one-click restore.
 
 </div>
 
@@ -23,8 +23,8 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity 2.0
   - [Running from Command Line](#running-from-command-line)
   - [macOS Usage](#macos-usage)
 - [How It Works](#-how-it-works)
-  - [Antigravity IDE (`main.js`)](#1-antigravity-ide-mainjs)
-  - [Antigravity 2.0 / Manager (`language_server`)](#2-antigravity-20--manager-language_server)
+  - [Antigravity IDE (`main.js` & 2.9+ Bundled Backend)](#1-antigravity-ide-mainjs--29-bundled-backend)
+  - [Antigravity APP (`language_server`)](#2-antigravity-app-language_server)
   - [Antigravity CLI (`agy`)](#3-antigravity-cli-agy)
   - [Google Antigravity VS Code Extension](#4-google-antigravity-vs-code-extension)
 - [Auto-Discovery & Version Detection](#-auto-discovery--version-detection)
@@ -38,10 +38,10 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity 2.0
 
 ## 🌟 Features
 
-- **Multi-target auto-discovery**: Automatically scans standard installation paths, `PATH`, and the Windows Registry to locate Antigravity 2.0, Antigravity IDE, Antigravity CLI (`agy`), and the `google.google-antigravity` VS Code extension.
-- **Antigravity 2.0 / Manager (`language_server`) dual-gate patch**:
+- **Multi-target auto-discovery**: Automatically scans standard installation paths, `PATH`, and the Windows Registry to locate Antigravity APP, Antigravity IDE, Antigravity CLI (`agy`), and the `google.google-antigravity` VS Code extension.
+- **Antigravity APP (`language_server`) dual-gate patch**:
   - Machine-code signature patch (`hasValidAuth=true`) for both x86-64 and ARM64;
-  - Client-side eligibility gate patch for **Antigravity 2.35.1+ (verified through 2.37.0)**: renames `ineligible` to equal-length `inexigible` (10 bytes -> 10 bytes), preserving binary size and all offsets;
+  - Client-side eligibility gate patch for **Antigravity APP 2.35.1+ (verified through 2.37.0)**: renames `ineligible` to equal-length `inexigible` (10 bytes -> 10 bytes), preserving binary size and all offsets;
   - Detects `partial` patch states and fills in the missing gate without overwriting an existing pristine `.agybak` backup.
 - **Antigravity IDE (`main.js` + 2.9+ bundled backend) patch**: Bypasses `isGoogleInternal` and clears VS Code bytecode caches; on **Antigravity IDE 2.9+**, also patches the bundled extension loader (`extensions/agy/vscode/extension.js`) and `~/.gemini/bin/agy` backend (`hasValidAuth` + CLI gates), with non-interactive `--check-ide` / `--patch-ide` / `--restore-ide` CLI flags.
 - **Antigravity CLI (`agy`) multi-gate patch**: Removes "Eligibility Check" gates at the machine-code level via `MultiGate` across x86-64 and ARM64 (**verified through CLI 1.5.22** on Linux glibc/musl, macOS, and Windows), covering `IneligibilityFromResult` (`rax` / `w4` / `w8`), inline `handleAuthResult.func1` (`rcx` / `w2`), and `(*AuthStatus).EligibilityError`.
@@ -53,7 +53,7 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity 2.0
 
 ## 🚀 Quick Start
 
-1. Close any running Antigravity IDE or Antigravity 2.0 instances (on Windows, the patcher can also offer to close them automatically).
+1. Close any running Antigravity IDE or Antigravity APP instances (on Windows, the patcher can also offer to close them automatically).
 2. Run the prebuilt executable or launch from source with administrator/root privileges when required.
 3. Choose the desired action from the interactive menu.
 
@@ -63,18 +63,18 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity 2.0
 | --- | --- | --- |
 | **PATCH** | | |
 | `1` | Antigravity IDE patch | Patch Antigravity IDE `main.js` (plus 2.9+ bundled installer & `~/.gemini/bin/agy` backend) |
-| `2` | Antigravity 2.0 patch | Patch Antigravity Manager `language_server` (`hasValidAuth` + 2.35.1+ `ineligible` dual gate) |
+| `2` | Antigravity APP patch | Patch Antigravity APP `language_server` (`hasValidAuth` + 2.35.1+ `ineligible` dual gate) |
 | `3` | Antigravity CLI (agy) patch | Patch `agy` / `agy.exe` binary (remove 1.5.22+ multi-gate Eligibility Check) |
 | `4` | Antigravity VS Code Patch | Patch `google.google-antigravity` (including 1.12/1.13+) `extension.js` + `~/.gemini/bin/agy` backend |
 | **RESTORE** | | |
 | `5` | Antigravity IDE | Restore original `main.js` from backup |
-| `6` | Antigravity 2.0 | Restore original `language_server` from `.agybak` |
+| `6` | Antigravity APP | Restore original `language_server` from `.agybak` |
 | `7` | Antigravity CLI | Restore original `agy` / `agy.exe` from `.agybak` |
 | `8` | Antigravity VS Code extension | Restore `extension.js` from `.vscodebak` (and optionally `~/.gemini/bin` binary) |
 | **TOOLS** | | |
 | `9` | Check for updates | Check GitHub for newer releases |
 | `10` | Open GitHub repository | Open the project repository in your browser |
-| `11` | Select custom path | Manually specify the target path (IDE / 2.0 / CLI / VS Code extension) |
+| `11` | Select custom path | Manually specify the target path (IDE / APP / CLI / VS Code extension) |
 | `12` | About program | Display version and project info |
 | **`0`** | **Exit** | Quit the patcher |
 
@@ -154,27 +154,27 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 - **IDE 2.9+ bundled backend**: Starting in Antigravity IDE 2.9, the bundled extension `extensions/agy/vscode/extension.js` downloads and spawns `~/.gemini/bin/agy`. The patcher validates all signatures upfront, injects a `.agybak`-guarded early return into the bundled loader (preventing background updates from overwriting the patched binary), and patches both `MANAGER_GATE` (`hasValidAuth=true`) and `CLI_GATE` in `~/.gemini/bin/agy`.
 - **Safe backups & cache cleanup**: Automatically clears `CachedData` and `Code Cache/js`; archives previous backups as `main.js.bak.<timestamp>` when the IDE updates; reversible via **RESTORE → `5`** (or `--restore-ide`).
 
-### 2. Antigravity 2.0 / Manager (`language_server`)
+### 2. Antigravity APP (`language_server`)
 
-`language_server` / `language_server.exe` is the compiled Go backend bundled inside Antigravity 2.0. The patcher handles two gates together:
+`language_server` / `language_server.exe` is the compiled Go backend bundled inside Antigravity APP. The patcher handles two gates together:
 
 1. **Gate 1 — `hasValidAuth=true` (machine-code signature patch via `MultiGate`)**
    - **x86-64** (Windows / Linux x64 / Intel Mac): Replaces `cmp byte ptr [rax+8], 0; je short` with `mov byte ptr [rax+8], 1; nop; nop` (`\xc6\x40\x08\x01\x90\x90`).
    - **ARM64** (Linux arm64 / Apple Silicon macOS): Replaces `ldrb w3, [x0, #8]; tbz w3, #0, skip` with `mov w3, #1; strb w3, [x0, #8]` (`\x23\x00\x80\x52\x03\x20\x00\x39`).
-2. **Gate 2 — `ineligible -> inexigible` (Antigravity 2.35.1+ client gate)**
+2. **Gate 2 — `ineligible -> inexigible` (Antigravity APP 2.35.1+ client gate)**
    - Starting in 2.35.1, the client additionally refuses sign-in with `failure_kind=ineligible` when it matches the `ineligible` protobuf/JSON field, even if `hasValidAuth` is patched.
    - The patcher renames all `ineligible` literals in read-only data to the equal-length `inexigible` (10 bytes -> 10 bytes), keeping the PE/ELF/Mach-O size and all offsets unchanged. Older builds without the literal are left untouched.
    - **Partial state & backup safety**: If only Gate 1 was previously applied, `get_status()` reports `partial`; running **PATCH → `2`** fills in the missing gate while **preserving the existing pristine `.agybak`**.
 
-Verified Antigravity 2.0 builds (for reference only — the patcher scans signatures dynamically):
+Verified Antigravity APP builds (for reference only — the patcher scans signatures dynamically):
 
-| Antigravity Version | `hasValidAuth` Offset (x64) | `ineligible` Occurrences |
+| Antigravity APP Version | `hasValidAuth` Offset (x64) | `ineligible` Occurrences |
 | --- | --- | --- |
 | `2.35.1` | `0x306462a` | 13 |
 | `2.35.2` | `0x306462a` | 13 |
 | `2.37.0` | `0x324f4aa` | 23 |
 
-> For an in-depth 2.37.0 PE layout, Go `pclntab` call chain, and per-occurrence `.rdata` audit, see [docs/antigravity-2.37.0-technical-summary.md](./docs/antigravity-2.37.0-technical-summary.md) (in Chinese).
+> For an in-depth Antigravity APP 2.37.0 PE layout, Go `pclntab` call chain, and per-occurrence `.rdata` audit, see [docs/antigravity-2.37.0-technical-summary.md](./docs/antigravity-2.37.0-technical-summary.md) (in Chinese).
 
 ### 3. Antigravity CLI (`agy`)
 
@@ -189,6 +189,8 @@ Verified Antigravity 2.0 builds (for reference only — the patcher scans signat
   - `CLI_GATE_ELIG_ERR_ARM64` (CLI 1.5.x+ `(*AuthStatus).EligibilityError`): Writes `mov x0, xzr; mov x1, xzr; ret` (`e0 03 1f aa e1 03 1f aa c0 03 5f d6`) at function entry.
 - **Embedded `language_server` & Authenticode note**: When the monolithic `agy` binary embeds `authclient.(*PersonalAuthValidator).Validate` (present across all 1.5.21 / 1.5.22 builds), the patcher also sets `hasValidAuth=true` to cover `agy remote-control` (Hub / browser view) and `agy acp` server flows. Note that official Windows `agy.exe` builds carry a `Google LLC` Authenticode signature, which is invalidated when bytes are modified (restore from `.agybak` on systems enforcing strict Smart App Control or AppLocker code-signing policies).
 - **Partial-state & backup safety**: Binaries patched by older single-gate patchers report `partial` and are upgraded in place while **preserving the pristine `.agybak`**; reversible via **RESTORE → `7`**. Official CLI release compatibility can be verified via `test-agy/test_cli_releases.py`.
+
+> For an in-depth `agy` CLI 1.5.21 / 1.5.22 dual-chain architecture, Go `pclntab` symbol table, and cross-platform multi-gate offset baseline, see [docs/agy-cli-technical-summary.md](./docs/agy-cli-technical-summary.md) (in Chinese).
 
 ### 4. Google Antigravity VS Code Extension
 
@@ -208,7 +210,7 @@ Creates `extension.js.vscodebak` before editing. Run **Developer: Reload Window*
 ### Discovery Order
 
 - **Antigravity IDE (`main.js`)**: CLI argument → current directory (`./main.js`) → standard paths (Windows `%LOCALAPPDATA%\Programs\Antigravity IDE`; Linux `/usr/share/antigravity-ide`, `/opt/Antigravity IDE`; macOS `/Applications/Antigravity IDE.app`, `~/Applications/Antigravity IDE.app`) → Windows Uninstall Registry key `{AA73B3E3-C6C8-45C8-B1DC-4AE56C751432}_is1`.
-- **Antigravity 2.0 (`language_server`)**: `PATH` → standard installation paths / Scoop / Registry on Windows, `/opt`, `/usr`, `~/.local/share` on Linux, and `/Applications`, `~/Applications` on macOS (`resources/bin/language_server(.exe)`). When multiple copies exist, the newest by mtime is chosen.
+- **Antigravity APP (`language_server`)**: `PATH` → standard installation paths / Scoop / Registry on Windows, `/opt`, `/usr`, `~/.local/share` on Linux, and `/Applications`, `~/Applications` on macOS (`resources/bin/language_server(.exe)`). When multiple copies exist, the newest by mtime is chosen.
 - **Antigravity CLI (`agy`)**: CLI argument / custom path → `PATH` → standard paths & Scoop on Windows; `/usr/local/bin`, `/opt/antigravity/bin`, `~/.local/bin` on POSIX.
 - **VS Code extension (`extension.js`)**: `VSCODE_EXTENSIONS` env var or `~/.vscode/extensions`, `~/.vscode-insiders/extensions`, `~/.vscode-oss/extensions`, `~/.vscode-server/extensions`, matching the newest `google.google-antigravity-*` directory.
 
@@ -216,7 +218,7 @@ Creates `extension.js.vscodebak` before editing. Run **Developer: Reload Window*
 
 | Target / Platform | Method | Minimum Supported Version |
 | --- | --- | --- |
-| **Antigravity 2.0** | Reads `version` from `package.json` inside `app.asar` (or `.antigravity-server/bin/<ver>`) | `>= 2.15.0` |
+| **Antigravity APP** | Reads `version` from `package.json` inside `app.asar` (or `.antigravity-server/bin/<ver>`) | `>= 2.15.0` |
 | **Antigravity IDE (All OSes)** | Reads `ideVersion` from target `product.json` first, falling back to Windows Registry / `Info.plist` / `dpkg` / `rpm` | `>= 2.5.5` |
 
 ---
@@ -246,7 +248,7 @@ Google detected an unsupported egress location (some VPN/proxy IPs are also flag
 ### 4. `HTTP 429 Too Many Requests` / `RESOURCE_EXHAUSTED`
 Resetting the app data directory clears stale tokens and quota bindings; you can optionally restore chat history afterward (do **not** copy back `settings.json`):
 
-> Note: The data folder is named `Antigravity` for Antigravity 2.0 and `Antigravity IDE` for Antigravity IDE.
+> Note: The data folder is named `Antigravity` for Antigravity APP and `Antigravity IDE` for Antigravity IDE.
 
 - **Windows (PowerShell)**: Quit the app completely, then run:
   ```powershell
@@ -282,7 +284,7 @@ python -m venv .venv
 # Linux / macOS: source .venv/bin/activate
 pip install -r requirements.txt
 
-# Run Manager client-gate unit tests
+# Run Antigravity APP client-gate unit tests
 python -m unittest test_manager_ineligible -v
 
 # Run IDE, bundled backend, and CLI multi-gate unit tests from repo root
@@ -323,19 +325,20 @@ From `source/` with your virtual environment activated (commands also listed in 
 ├── README_EN.md                                # English README
 ├── LICENSE                                     # GPL-3.0 License
 ├── docs/
-│   └── antigravity-2.37.0-technical-summary.md # Antigravity 2.37.0 technical analysis baseline
+│   ├── agy-cli-technical-summary.md            # Antigravity CLI (agy) dual-chain & multi-gate summary
+│   └── antigravity-2.37.0-technical-summary.md # Antigravity APP 2.37.0 technical analysis baseline
 ├── source/
 │   ├── main.py                                 # Entry point (privilege elevation & CLI launch)
 │   ├── requirements.txt                        # Runtime & build dependencies
 │   ├── build.txt                               # Per-OS PyInstaller build commands
 │   ├── version.txt                             # Windows PE version info
 │   ├── icon.ico                                # Application icon
-│   ├── test_manager_ineligible.py              # Manager 2.35.1+ client-gate unit tests
+│   ├── test_manager_ineligible.py              # Antigravity APP 2.35.1+ client-gate unit tests
 │   └── patcher/
 │       ├── constants.py                        # Version constants & registry keys
 │       ├── cli.py                              # Interactive CLI menu & user prompts
 │       ├── ide/                                # Antigravity IDE (main.js, 2.9+ bundled backend & direct CLI flags)
-│       ├── manager/                            # Antigravity 2.0 (language_server) discovery & dual-gate patcher
+│       ├── manager/                            # Antigravity APP (language_server) discovery & dual-gate patcher
 │       ├── agy/                                # Antigravity CLI (agy) discovery & machine-code patcher
 │       ├── vscode/                             # VS Code extension & ~/.gemini/bin patcher
 │       └── utils/                              # Elevation, atomic replace, macOS signing, hashing & updater

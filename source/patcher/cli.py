@@ -169,7 +169,7 @@ def confirmed(question):
     return prompt_yn(question) in ("y", "yes")
 
 
-def offer_download_and_block(software_name="Antigravity", target_type=None):
+def offer_download_and_block(software_name="Antigravity APP", target_type=None):
     err(f"{software_name} path is not set or software is not installed.")
     err("Patching attempt blocked.")
     hint(f"Download URL: {color(DOWNLOAD_URL, COLOR_CYAN)}")
@@ -199,7 +199,7 @@ def offer_download_and_block(software_name="Antigravity", target_type=None):
                     return new_path
                 else:
                     err(f"Could not resolve a valid {software_name} target (main.js not found).")
-            elif target_type == "manager" or software_name == "Antigravity 2.0":
+            elif target_type == "manager" or software_name in ("Antigravity APP", "Antigravity 2.0"):
                 new_path = resolve_manager_path(raw)
                 if new_path and os.path.isfile(new_path):
                     ok(f"{software_name} path updated!")
@@ -314,8 +314,8 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
 
     print()
 
-    # 2. Antigravity 2.0 Info
-    print_menu_section("ANTIGRAVITY 2.0")
+    # 2. Antigravity APP Info
+    print_menu_section("ANTIGRAVITY APP")
     _kv("Target:", manager_path if manager_path else "Not found", COLOR_CYAN)
     if manager_path and os.path.isfile(manager_path):
         _kv("Status:", "found", COLOR_GREEN)
@@ -385,12 +385,12 @@ def show_about():
     print()
     print(f"  {color('Open AG Patcher', COLOR_BOLD, COLOR_CYAN)} v{VERSION}")
     print("  Open-source client-side gate patcher for Antigravity products:")
-    print("  Antigravity IDE, Antigravity 2.0 (language_server), Antigravity CLI (agy),")
+    print("  Antigravity IDE, Antigravity APP (language_server), Antigravity CLI (agy),")
     print("  and the Google Antigravity VS Code extension.")
     print()
     hint("Features:")
     print(f"   • {color('Antigravity IDE patch', COLOR_GREEN)} — main.js isGoogleInternal bypass")
-    print(f"   • {color('Antigravity 2.0 patch', COLOR_GREEN)} — language_server dual-gate patch (2.35.1+ / 2.37.0+)")
+    print(f"   • {color('Antigravity APP patch', COLOR_GREEN)} — language_server dual-gate patch (2.35.1+ / 2.37.0+)")
     print(f"   • {color('Antigravity CLI patch', COLOR_GREEN)} — agy eligibility check bypass")
     print(f"   • {color('Backup & Restore', COLOR_GREEN)}     — atomic, verifiable, reversible modifications")
     print()
@@ -500,7 +500,7 @@ def run_cli():
             if ide_path and os.path.isfile(ide_path) and ide_path.endswith("main.js"):
                 main_js_path = ide_path
             else:
-                # Try as Antigravity 2.0 (Manager / language_server)
+                # Try as Antigravity APP (language_server)
                 mgr_path = resolve_manager_path(arg)
                 if mgr_path and os.path.isfile(mgr_path):
                     manager_path = mgr_path
@@ -558,7 +558,7 @@ def run_cli():
             print()
         elif act == "2":
             print()
-            hint("Please specify the path to Antigravity IDE, Antigravity 2.0, or agy.")
+            hint("Please specify the path to Antigravity IDE, Antigravity APP, or agy.")
             print_path_examples()
             raw = input(color("\n  Path > ", COLOR_CYAN, COLOR_BOLD)).strip()
             if raw:
@@ -586,13 +586,13 @@ def run_cli():
     while True:
         print_menu_section("PATCH")
         print_menu_row("1", "Antigravity IDE patch", "bypass region lock (isGoogleInternal)", COLOR_GREEN)
-        print_menu_row("2", "Antigravity 2.0 patch", "patch language_server binary", COLOR_GREEN)
+        print_menu_row("2", "Antigravity APP patch", "patch language_server binary", COLOR_GREEN)
         print_menu_row("3", "Antigravity CLI (agy) patch", "unlock agy tool", COLOR_GREEN)
         print_menu_row("4", "Antigravity VS Code Patch", "patch google.google-antigravity extension.js + agy binary", COLOR_GREEN)
 
         print_menu_section("RESTORE")
         print_menu_row("5", "Antigravity IDE", "from backup", COLOR_YELLOW)
-        print_menu_row("6", "Antigravity 2.0", "from backup", COLOR_YELLOW)
+        print_menu_row("6", "Antigravity APP", "from backup", COLOR_YELLOW)
         print_menu_row("7", "Antigravity CLI", "from backup", COLOR_YELLOW)
         print_menu_row("8", "Antigravity VS Code extension", "from backup", COLOR_YELLOW)
 
@@ -644,7 +644,7 @@ def run_cli():
             if manager_path and os.path.isfile(manager_path):
                 do_patch_manager(manager_path)
             else:
-                new_p = offer_download_and_block("Antigravity 2.0", target_type="manager")
+                new_p = offer_download_and_block("Antigravity APP", target_type="manager")
                 if new_p:
                     manager_path = new_p
                     searched = False
@@ -670,7 +670,7 @@ def run_cli():
             if manager_path:
                 do_restore_manager(manager_path)
             else:
-                err("Antigravity 2.0 (language_server) path is not set. Please select custom path (Option 11) first.")
+                err("Antigravity APP (language_server) path is not set. Please select custom path (Option 11) first.")
         elif choice == "7":
             if agy_path:
                 do_restore_agy(agy_path)
@@ -698,7 +698,7 @@ def run_cli():
                                    vscode_agy_path, show_search_line=searched)
                 print_menu_section("SELECT CUSTOM PATH")
                 print_menu_row("1", "Antigravity IDE path", "folder or main.js", COLOR_GREEN)
-                print_menu_row("2", "Antigravity 2.0 path", "folder or language_server binary", COLOR_GREEN)
+                print_menu_row("2", "Antigravity APP path", "folder or language_server binary", COLOR_GREEN)
                 print_menu_row("3", "Antigravity CLI path", "agy.exe or folder", COLOR_GREEN)
                 print_menu_row("4", "VS Code extension path (JS)", "extension.js or extensions folder", COLOR_GREEN)
                 print_menu_row("5", "VS Code binary path (agy)", "agy/antigravity binary in ~/.gemini/bin", COLOR_GREEN)
@@ -733,17 +733,17 @@ def run_cli():
                      pause()
                 elif sub_choice == "2":
                      print()
-                     hint("Enter the path to Antigravity 2.0 app folder or language_server binary.")
+                     hint("Enter the path to Antigravity APP folder or language_server binary.")
                      print_path_examples()
-                     raw = input(color("\n  Antigravity 2.0 Path > ", COLOR_CYAN, COLOR_BOLD)).strip()
+                     raw = input(color("\n  Antigravity APP Path > ", COLOR_CYAN, COLOR_BOLD)).strip()
                      if raw:
                          new_path = resolve_manager_path(raw)
                          if new_path and os.path.isfile(new_path):
                              manager_path = new_path
                              searched = False
-                             ok("Antigravity 2.0 path updated!")
+                             ok("Antigravity APP path updated!")
                          else:
-                             err("Could not resolve a valid Antigravity 2.0 target (language_server not found).")
+                             err("Could not resolve a valid Antigravity APP target (language_server not found).")
                      print()
                      pause()
                 elif sub_choice == "3":

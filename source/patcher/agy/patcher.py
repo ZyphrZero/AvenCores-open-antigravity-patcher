@@ -571,7 +571,7 @@ def do_patch_agy(path):
             err(f"Backup error: {e}")
             if sys.platform == "darwin":
                 hint("macOS blocked writing (Errno 1 Operation not permitted).")
-                hint("Close Antigravity, then re-run the patcher with sudo:")
+                hint("Close Antigravity CLI, then re-run the patcher with sudo:")
                 hint("  sudo python main.py   (or sudo ./Open_AG_Patcher)")
             else:
                 hint("No write access — re-run as admin/root and close agy first.")
@@ -625,7 +625,7 @@ def do_patch_agy(path):
                     continue
             err(f"Write error (Permission denied): {e}")
             if sys.platform == "darwin":
-                hint("Close Antigravity and re-run with sudo: sudo python main.py")
+                hint("Close Antigravity CLI and re-run with sudo: sudo python main.py")
             handle_patch_failure()
             return
         except OSError as e:
