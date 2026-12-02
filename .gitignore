@@ -1,0 +1,21 @@
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# PyInstaller build artifacts
+source/build/
+source/dist/
+build/
+dist/
+*.spec
+
+# Test & local caches
+.pytest_cache/
+.agy-test-cache/
+*.bak
+*.agybak
+*.vscodebak

@@ -29,7 +29,7 @@ from patcher.utils.file import (
 )
 from patcher.utils.update import handle_patch_failure
 from patcher.utils.admin import terminate_processes
-from patcher.utils.atomic import atomic_replace_posix, apply_patches_to_data
+from patcher.utils.atomic import atomic_replace, apply_patches_to_data
 
 BAK_EXT = ".agybak"
 
@@ -384,26 +384,14 @@ def do_patch_agy(path):
             return
 
         try:
-            if os.name == "nt":
-                # Windows: прямая запись с проверкой блокировки
-                with open(path, "r+b") as f:
-                    bdata = bytearray(f.read())
-                    bdata = apply_patches_to_data(bdata, patches)
-                    f.seek(0)
-                    f.write(bdata)
-                    f.flush()
-                    os.fsync(f.fileno())
-            else:
-                # POSIX: атомарная замена через временный файл
-                with open(path, "rb") as f:
-                    bdata = bytearray(f.read())
+            with open(path, "rb") as f:
+                bdata = bytearray(f.read())
 
-                bdata = apply_patches_to_data(bdata, patches)
+            bdata = apply_patches_to_data(bdata, patches)
 
-                # Атомарная замена с безопасным временным файлом
-                if sys.platform == "darwin":
-                    ensure_macos_writable(path)
-                atomic_replace_posix(path, bytes(bdata))
+            if sys.platform == "darwin":
+                ensure_macos_writable(path)
+            atomic_replace(path, bytes(bdata))
 
             write_success = True
             break
@@ -494,16 +482,11 @@ def do_restore_agy(path):
 
     hash_before = file_hash(path)
     try:
-        if os.name == "nt":
-            shutil.copy2(bak, path)
-        else:
-            # Читаем бэкап в память
-            with open(bak, "rb") as f:
-                bak_data = f.read()
-
-            # Атомарная замена с метаданными из бэкапа
-            atomic_replace_posix(path, bak_data, meta_source=bak)
-
+        with open(bak, "rb") as f:
+            bak_data = f.read()
+        if sys.platform == "darwin":
+            ensure_macos_writable(path)
+        atomic_replace(path, bak_data, meta_source=bak, preserve_times=True)
         fix_posix_permissions(path)
     except Exception as e:
         err(f"Restore error: {e}")

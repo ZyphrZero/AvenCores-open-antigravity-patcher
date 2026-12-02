@@ -13,6 +13,8 @@ from patcher.constants import (
     COLOR_WHITE,
     COLOR_UNDERLINE,
     DOWNLOAD_URL,
+    GITHUB_REPO,
+    GITHUB_REPO_URL,
     VERSION,
 )
 from patcher.utils.console import (
@@ -33,7 +35,11 @@ from patcher.utils.console import (
 )
 
 from patcher.utils.file import file_size, format_bytes
-from patcher.utils.update import check_for_updates, open_releases_page, print_update_status_notice
+from patcher.utils.update import (
+    check_for_updates,
+    start_background_update_check,
+    print_update_status_notice,
+)
 
 from patcher.ide.discovery import (
     find_install_root,
@@ -43,10 +49,18 @@ from patcher.ide.discovery import (
 )
 from patcher.ide.patcher import is_already_patched, do_patch, do_restore
 from patcher.agy.discovery import find_agy_binary, resolve_agy_path
-from patcher.agy.patcher import is_already_patched as is_agy_patched, do_patch_agy, do_restore_agy
+from patcher.agy.patcher import (
+    get_status as get_agy_status,
+    do_patch_agy,
+    do_restore_agy,
+)
 
 from patcher.manager.discovery import find_manager_binary, resolve_manager_path, get_antigravity_version
-from patcher.manager.patcher import is_already_patched as is_mgr_patched, do_patch_manager, do_restore_manager
+from patcher.manager.patcher import (
+    get_detailed_status as get_mgr_detailed_status,
+    do_patch_manager,
+    do_restore_manager,
+)
 
 from patcher.vscode.discovery import (
     find_extension_js,
@@ -218,6 +232,34 @@ def _kv(label, value_text, value_color):
     print(f"      {label:<9}{color(value_text, value_color)}")
 
 
+def _format_agy_patch_label(path):
+    st, _ = get_agy_status(path)
+    if st == "patched":
+        return "already patched", COLOR_GREEN
+    if st == "unpatched":
+        return "not patched", COLOR_YELLOW
+    return "unsupported build (signature not found)", COLOR_RED
+
+
+def _format_mgr_patch_label(path):
+    detail = get_mgr_detailed_status(path)
+    st = detail["status"]
+    cstate = detail["client_state"]
+    if st == "patched":
+        if cstate == "patched":
+            return "already patched (auth + client gate)", COLOR_GREEN
+        return "already patched", COLOR_GREEN
+    if st == "partial":
+        if detail["auth_state"] == "patched":
+            return "partially patched (missing client gate — run PATCH -> 2)", COLOR_YELLOW
+        return "partially patched (run PATCH -> 2 to complete)", COLOR_YELLOW
+    if st == "unpatched":
+        if detail["backup_stale"]:
+            return "not patched (app updated — re-apply patch)", COLOR_YELLOW
+        return "not patched", COLOR_YELLOW
+    return "unsupported build (signature not found)", COLOR_RED
+
+
 def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path="", vscode_agy_path="", show_search_line=False):
     if show_search_line:
         info("Searching for installations...")
@@ -232,7 +274,7 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
             _kv("Status:", "found", COLOR_GREEN)
             patched = is_already_patched(content)
             _kv("Patch:", "already patched" if patched else "not patched",
-                COLOR_YELLOW if patched else COLOR_GREEN)
+                COLOR_GREEN if patched else COLOR_YELLOW)
         except Exception:
             _kv("Status:", "unreadable", COLOR_RED)
             _kv("Patch:", "unreadable", COLOR_RED)
@@ -244,7 +286,7 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
         size = file_size(main_js_path)
         _kv("Size:", format_bytes(size), COLOR_GREEN if size > 0 else COLOR_YELLOW)
     else:
-        _kv("Status:", "not found", COLOR_RED)
+        _kv("Status:", "not found", COLOR_YELLOW)
 
     print()
 
@@ -253,10 +295,9 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
     _kv("Target:", manager_path if manager_path else "Not found", COLOR_CYAN)
     if manager_path and os.path.isfile(manager_path):
         _kv("Status:", "found", COLOR_GREEN)
-        patched = is_mgr_patched(manager_path)
-        _kv("Patch:", "already patched" if patched else "not patched",
-            COLOR_YELLOW if patched else COLOR_GREEN)
-        
+        mgr_label, mgr_color = _format_mgr_patch_label(manager_path)
+        _kv("Patch:", mgr_label, mgr_color)
+
         ver_str = get_antigravity_version(manager_path)
         _kv("Version:", ver_str if ver_str else "not detected",
             COLOR_GREEN if ver_str else COLOR_YELLOW)
@@ -273,9 +314,8 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
     _kv("Target:", agy_path if agy_path else "Not found", COLOR_CYAN)
     if agy_path and os.path.isfile(agy_path):
         _kv("Status:", "found", COLOR_GREEN)
-        patched = is_agy_patched(agy_path)
-        _kv("Patch:", "already patched" if patched else "not patched",
-            COLOR_YELLOW if patched else COLOR_GREEN)
+        agy_label, agy_color = _format_agy_patch_label(agy_path)
+        _kv("Patch:", agy_label, agy_color)
         size = file_size(agy_path)
         _kv("Size:", format_bytes(size), COLOR_GREEN if size > 0 else COLOR_YELLOW)
     else:
@@ -293,7 +333,7 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
                 content = f.read()
             patched = is_vscode_patched(content)
             _kv("Patch:", "already patched" if patched else "not patched",
-                COLOR_YELLOW if patched else COLOR_GREEN)
+                COLOR_GREEN if patched else COLOR_YELLOW)
         except Exception:
             _kv("Patch:", "unreadable", COLOR_RED)
         size = file_size(vscode_path)
@@ -306,9 +346,8 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
     _kv("AGY Bin:", vscode_agy_path if vscode_agy_path else "Not found", COLOR_CYAN)
     if vscode_agy_path and os.path.isfile(vscode_agy_path):
         _kv("Status:", "found", COLOR_GREEN)
-        patched = is_agy_patched(vscode_agy_path)
-        _kv("Patch:", "already patched" if patched else "not patched",
-            COLOR_YELLOW if patched else COLOR_GREEN)
+        vbin_label, vbin_color = _format_agy_patch_label(vscode_agy_path)
+        _kv("Patch:", vbin_label, vbin_color)
         size = file_size(vscode_agy_path)
         _kv("Size:", format_bytes(size), COLOR_GREEN if size > 0 else COLOR_YELLOW)
     else:
@@ -321,36 +360,21 @@ def show_about():
     print_menu_section("ABOUT OPEN AG PATCHER")
     print()
     print(f"  {color('Open AG Patcher', COLOR_BOLD, COLOR_CYAN)} v{VERSION}")
-    print("  Open-source region lock bypass tool for Antigravity products:")
-    print("  Antigravity IDE, Antigravity 2.0 (language_server), and Antigravity CLI (agy).")
-    print("  Allows using Antigravity without VPN or changing Google account region.")
+    print("  Open-source client-side gate patcher for Antigravity products:")
+    print("  Antigravity IDE, Antigravity 2.0 (language_server), Antigravity CLI (agy),")
+    print("  and the Google Antigravity VS Code extension.")
     print()
     hint("Features:")
     print(f"   • {color('Antigravity IDE patch', COLOR_GREEN)} — main.js isGoogleInternal bypass")
-    print(f"   • {color('Antigravity 2.0 patch', COLOR_GREEN)} — language_server binary patch")
+    print(f"   • {color('Antigravity 2.0 patch', COLOR_GREEN)} — language_server dual-gate patch (2.35.1+ / 2.37.0+)")
     print(f"   • {color('Antigravity CLI patch', COLOR_GREEN)} — agy eligibility check bypass")
-    print(f"   • {color('Backup & Restore', COLOR_GREEN)}     — safe, fully reversible modifications")
+    print(f"   • {color('Backup & Restore', COLOR_GREEN)}     — atomic, verifiable, reversible modifications")
     print()
-    hint("Author & Community:")
-    tg_main = link("https://t.me/avencoresyt", "t.me/avencoresyt", COLOR_CYAN, COLOR_UNDERLINE)
-    tg_chat = link("https://t.me/avencoreschat", "t.me/avencoreschat", COLOR_CYAN, COLOR_UNDERLINE)
-    yt = link("https://youtube.com/@avencores", "youtube.com/@avencores", COLOR_CYAN, COLOR_UNDERLINE)
-    vk = link("https://vk.ru/avencoresreuploads", "vk.ru/avencoresreuploads", COLOR_CYAN, COLOR_UNDERLINE)
-    dz = link("https://dzen.ru/avencores", "dzen.ru/avencores", COLOR_CYAN, COLOR_UNDERLINE)
-    card_num = link("data:text/plain;charset=utf-8,2202%202050%201464%204675", "2202 2050 1464 4675", COLOR_BOLD, COLOR_WHITE, COLOR_UNDERLINE)
+    repo_link = link(GITHUB_REPO_URL, GITHUB_REPO, COLOR_CYAN, COLOR_UNDERLINE)
     attr_link = link("https://github.com/QNIX-Dev/eligibility-antigravity-patcher", "eligibility-antigravity-patcher", COLOR_CYAN, COLOR_UNDERLINE)
-
-    print(f"   • Author:   {color('AvenCores', COLOR_YELLOW)}")
-    print(f"   • Telegram: {tg_main} (Chat: {tg_chat})")
-    print(f"   • YouTube:  {yt}")
-    print(f"   • VK:       {vk}")
-    print(f"   • Dzen:     {dz}")
-    print()
-    hint("Support Author:")
-    print(f"   • {color('SBER:', COLOR_GREEN)} {card_num}")
-    print()
-    hint("License:")
-    print(f"   • GPL-3.0 License (Attribution: {attr_link} / MIT)")
+    hint("Repository & License:")
+    print(f"   • GitHub:  {repo_link}")
+    print(f"   • License: GPL-3.0 (Upstream: AvenCores / trustybird; Attribution: {attr_link} / MIT)")
 
 
 
@@ -521,8 +545,8 @@ def run_cli():
                         if agy_p and os.path.isfile(agy_p):
                             agy_path = agy_p
 
-    # Auto-check for updates on startup
-    check_for_updates(silent=True)
+    # Auto-check for updates asynchronously on startup (non-blocking)
+    start_background_update_check()
 
     redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path=vscode_path,
                        vscode_agy_path=vscode_agy_path, show_search_line=searched)
@@ -632,9 +656,8 @@ def run_cli():
                               vscode_agy_path=vscode_agy_path, show_search_line=searched)
             print()
             if confirmed("Open GitHub repository in browser?"):
-                url = "https://github.com/AvenCores/open-antigravity-unlock"
-                webbrowser.open(url)
-                ok(f"Opening: {color(url, COLOR_CYAN)}")
+                webbrowser.open(GITHUB_REPO_URL)
+                ok(f"Opening: {color(GITHUB_REPO_URL, COLOR_CYAN)}")
             else:
                 cancel("Cancelled.")
         elif choice == "11":

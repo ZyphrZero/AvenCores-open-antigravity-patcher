@@ -3,7 +3,8 @@ import sys
 import ctypes
 import re
 from patcher.constants import (
-    VERSION, COLOR_RESET, COLOR_CYAN, COLOR_GREEN, COLOR_YELLOW, COLOR_RED,
+    VERSION, GITHUB_REPO, GITHUB_REPO_URL,
+    COLOR_RESET, COLOR_CYAN, COLOR_GREEN, COLOR_YELLOW, COLOR_RED,
     COLOR_BOLD, COLOR_DIM, COLOR_GRAY, COLOR_WHITE, COLOR_UNDERLINE,
 )
 
@@ -67,7 +68,7 @@ def clear_screen():
 # Layout constants shared by banner, menu dividers, and summary panels.
 # BANNER_INNER_WIDTH is the visible width inside a framed box.
 # MENU_WIDTH is the matching outer menu width, including the frame columns.
-BANNER_INNER_WIDTH = 47
+BANNER_INNER_WIDTH = 56
 MENU_WIDTH = BANNER_INNER_WIDTH + 2
 
 
@@ -108,20 +109,15 @@ def _frame_row(left, right="", accent=COLOR_CYAN):
 def print_banner():
     title_left = color("Open AG Patcher", COLOR_BOLD)
     title_right = color(f"v{VERSION}", COLOR_GREEN, COLOR_BOLD)
-
-    label_col = 12  # ширина колонки подписей (Telegram/YouTube) для ровной сетки
-    telegram = color("Telegram".ljust(label_col), COLOR_YELLOW) + link("https://t.me/avencoresyt", "t.me/avencoresyt", COLOR_DIM, COLOR_UNDERLINE)
-    youtube = color("YouTube".ljust(label_col), COLOR_YELLOW) + link("https://youtube.com/@avencores", "youtube.com/@avencores", COLOR_DIM, COLOR_UNDERLINE)
-
+    repo_line = color("GitHub  ", COLOR_YELLOW) + link(GITHUB_REPO_URL, GITHUB_REPO, COLOR_DIM, COLOR_UNDERLINE)
 
     print()
     print(f"  {_frame_border('╔', '═', '╗')}")
     print(f"  {_frame_row(title_left, title_right)}")
-    print(f"  {_frame_row(color('Region bypass for Antigravity', COLOR_CYAN))}")
-    print(f"  {_frame_row(color('Clean • No keys • No telemetry', COLOR_GREEN))}")
+    print(f"  {_frame_row(color('Client-side gate patcher for Antigravity', COLOR_CYAN))}")
+    print(f"  {_frame_row(color('Clean • Reversible • No telemetry', COLOR_GREEN))}")
     print(f"  {_frame_border('╟', '─', '╢')}")
-    print(f"  {_frame_row(telegram)}")
-    print(f"  {_frame_row(youtube)}")
+    print(f"  {_frame_row(repo_line)}")
     print(f"  {_frame_border('╚', '═', '╝')}")
 
     print()

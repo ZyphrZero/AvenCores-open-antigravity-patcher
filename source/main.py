@@ -53,6 +53,7 @@ if __name__ == "__main__":
             print("  [i] No write access — re-run as admin/root and close Antigravity first.")
         sys.exit(1)
     except Exception as e:
+        from patcher.constants import GITHUB_ISSUES_URL
         print(f"\n  [!] Unexpected error: {e}")
-        print("  [i] Please report it: https://github.com/AvenCores/open-antigravity-unlock/issues")
+        print(f"  [i] Please report it: {GITHUB_ISSUES_URL}")
         sys.exit(1)

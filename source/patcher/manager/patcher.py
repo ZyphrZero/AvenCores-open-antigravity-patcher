@@ -3,6 +3,7 @@ import re
 import sys
 import errno
 import mmap
+import struct
 import shutil
 import contextlib
 import filecmp
@@ -31,7 +32,12 @@ from patcher.utils.file import (
 )
 from patcher.utils.update import handle_patch_failure
 from patcher.utils.admin import terminate_processes
-from patcher.utils.atomic import atomic_replace_posix, apply_patches_to_data
+from patcher.utils.atomic import atomic_replace, apply_patches_to_data
+from patcher.manager.discovery import (
+    find_asar_relative_to_manager,
+    read_package_json_from_asar,
+    get_antigravity_version,
+)
 
 BAK_EXT = ".agybak"
 
@@ -54,6 +60,8 @@ class Gate:
     def find(self, data):
         m = self.patched.search(data)
         if m:
+            if self.patched.search(data, m.end()):
+                raise LookupError("patched gate signature is not unique — refusing to guess")
             return ("patched", m.start() + self.offset)
         m = self.sig.search(data)
         if not m:
@@ -80,20 +88,19 @@ class MultiGate:
         self.desc = desc
 
     def resolve(self, data):
-        err = None
+        last_err = None
         for g in self.gates:
             try:
                 return g.resolve(data)
             except LookupError as e:
-                err = e
-        raise err or LookupError("no gate signature matched")
+                last_err = e
+        raise last_err or LookupError("no gate signature matched")
 
 
 # language_server.exe / language_server (Go binary) auth validator gate:
 # cmp byte[rax+8],0 ; je short  ->  mov byte[rax+8],1 ; nop*2 (x64)
 # ldrb w3,[x0,#8] ; tbz w3,#0,skip  ->  mov w3,#1 ; strb w3,[x0,#8] (arm64)
 # (hasValidAuth=true)
-# (wildcarded/re.S displacements)
 MANAGER_GATE_X64 = Gate(
     rb"\x80\x78\x08\x00\x74.\x48\x8b.\x24.\x48\x89.\x60",
     rb"\xc6\x40\x08\x01\x90\x90\x48\x8b.\x24.\x48\x89.\x60",
@@ -102,10 +109,6 @@ MANAGER_GATE_X64 = Gate(
     desc="hasValidAuth=true (x64)",
 )
 
-# arm64: force hasValidAuth and remove the token-attachment branch.
-#   ldrb w3,[x0,#8] ; tbz w3,#0,skip  ->  mov w3,#1 ; strb w3,[x0,#8]
-# The branch displacement spans the low byte, so accept every encoding that keeps
-# Rt=w3. Builds use either one or two setup instructions before the token stp.
 _ARM64_TBZ_W3_BIT0 = rb"[\x03\x23\x43\x63\x83\xa3\xc3\xe3]..\x36"
 _ARM64_TOKEN_SETUP = rb"(?:....){1,2}\x03\x10\x06\xa9"
 MANAGER_GATE_ARM64 = Gate(
@@ -120,20 +123,36 @@ MANAGER_GATE = MultiGate(MANAGER_GATE_X64, MANAGER_GATE_ARM64, desc="hasValidAut
 
 # 2.35.1+ added a second, client-side gate: the language server matches the
 # protobuf field name "ineligible" in the server response and stops.  Renaming
-# it to the same-length "inexigible" makes the client ignore that refusal.
-# This is the same 10-byte rename used by the community ag-unblock/agfix tools.
+# it to the same-length "inexigible" in non-executable data makes the client
+# ignore that refusal without touching machine instructions.
 MANAGER_CLIENT_GATE_OLD = b"ineligible"
 MANAGER_CLIENT_GATE_NEW = b"inexigible"
 MANAGER_CLIENT_GATE_DESC = "ineligible->inexigible"
 
-
-from patcher.manager.discovery import find_asar_relative_to_manager, read_package_json_from_asar
 
 def check_antigravity_version(asar_path):
     ver_str = read_package_json_from_asar(asar_path)
     if ver_str is None:
         return VersionStatus.NOT_FOUND, None
 
+    try:
+        detected = Version(ver_str)
+        minimum = Version(MIN_ANTIGRAVITY_VERSION)
+        status = VersionStatus.OK if detected >= minimum else VersionStatus.TOO_OLD
+        return status, ver_str
+    except Exception:
+        return VersionStatus.PARSE_ERROR, ver_str
+
+
+def check_manager_version(manager_path):
+    """Detect and validate Antigravity version from sibling app.asar or versioned server directory."""
+    asar_path = find_asar_relative_to_manager(manager_path)
+    if asar_path:
+        return check_antigravity_version(asar_path)
+
+    ver_str = get_antigravity_version(manager_path)
+    if ver_str is None:
+        return VersionStatus.NOT_FOUND, None
     try:
         detected = Version(ver_str)
         minimum = Version(MIN_ANTIGRAVITY_VERSION)
@@ -163,26 +182,14 @@ def _scan_data(f):
 
 @contextlib.contextmanager
 def _mapped(path):
-    """Read-only bytes-view для сканирования сигнатур.
-
-    На macOS не маппит страницы подписанного файла (SIGKILL-риск),
-    а читает через _scan_data; на остальных ОС — zero-copy mmap."""
+    """Read-only bytes-view for signature scanning."""
     with open(path, "rb") as f:
         with _scan_data(f) as data:
             yield data
 
 
 def is_locked(path):
-    """
-    True, если файл занят (приложение запущено).
-
-    На POSIX замена файла через os.replace возможна даже при работающем процессе,
-    поэтому блокирующим считаем только Windows.
-
-    Примечание: на POSIX это не гарантирует, что файл не используется.
-    Если нужна проверка на занятость, требуется более сложная логика
-    (например, проверка процессов или файловые блокировки).
-    """
+    """Return True on Windows when the binary is locked by a running process."""
     if os.name != "nt":
         return False
 
@@ -193,21 +200,182 @@ def is_locked(path):
         return True
 
 
-def _count_sub(data, needle):
-    """Count non-overlapping occurrences in bytes-like/mmap data."""
+def _merge_ranges(ranges):
+    if not ranges:
+        return []
+    ordered = sorted((max(0, s), max(0, e)) for s, e in ranges if e > s)
+    if not ordered:
+        return []
+    merged = [ordered[0]]
+    for s, e in ordered[1:]:
+        ps, pe = merged[-1]
+        if s <= pe:
+            merged[-1] = (ps, max(pe, e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _macho64_protected_ranges(data, slice_off, slice_end):
+    """Protected header + instruction-bearing sections within a 64-bit Mach-O slice."""
+    out = []
+    if slice_off + 32 > slice_end:
+        return out
+    magic = struct.unpack_from("<I", data, slice_off)[0]
+    if magic != 0xFEEDFACF:
+        return out
+    _, _, _, ncmds, sizeofcmds, _ = struct.unpack_from("<IIIIII", data, slice_off + 4)
+    hdr_end = min(slice_end, slice_off + 32 + sizeofcmds)
+    out.append((slice_off, hdr_end))
+
+    cmd_off = slice_off + 32
+    S_ATTR_SOME_INSTRUCTIONS = 0x00000400
+    S_ATTR_PURE_INSTRUCTIONS = 0x80000000
+    for _ in range(ncmds):
+        if cmd_off + 8 > hdr_end:
+            break
+        cmd, cmdsize = struct.unpack_from("<II", data, cmd_off)
+        if cmdsize < 8 or cmd_off + cmdsize > hdr_end:
+            break
+        if cmd == 0x19 and cmdsize >= 72:  # LC_SEGMENT_64
+            nsects = struct.unpack_from("<I", data, cmd_off + 64)[0]
+            sect_off = cmd_off + 72
+            for _s in range(nsects):
+                if sect_off + 80 > cmd_off + cmdsize:
+                    break
+                size = struct.unpack_from("<Q", data, sect_off + 40)[0]
+                offset, _align, _reloff, _nreloc, flags = struct.unpack_from("<IIIII", data, sect_off + 48)
+                if size > 0 and (flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)):
+                    s_start = slice_off + offset
+                    s_end = min(slice_end, s_start + size)
+                    if s_end > s_start:
+                        out.append((s_start, s_end))
+                sect_off += 80
+        cmd_off += cmdsize
+    return out
+
+
+def _get_protected_ranges(data):
+    """Return sorted, merged [(start, end)] byte ranges covering executable headers and
+    machine-code sections for PE, ELF, and Mach-O binaries.
+
+    String literal renames (Gate 2) are strictly forbidden from touching any byte
+    overlapping these ranges, preventing accidental instruction corruption.
+    Returns [] for plain non-binary test buffers.
+    """
+    n = len(data)
+    if n < 64:
+        return []
+
+    try:
+        # 1. Windows PE (MZ ... PE\0\0)
+        if data[:2] == b"MZ":
+            e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
+            if 0 <= e_lfanew <= n - 24 and data[e_lfanew:e_lfanew + 4] == b"PE\x00\x00":
+                num_sec = struct.unpack_from("<H", data, e_lfanew + 6)[0]
+                opt_size = struct.unpack_from("<H", data, e_lfanew + 20)[0]
+                sec_off = e_lfanew + 24 + opt_size
+                if sec_off + num_sec * 40 <= n:
+                    ranges = []
+                    first_raw = sec_off + num_sec * 40
+                    IMAGE_SCN_MEM_EXECUTE = 0x20000000
+                    for i in range(num_sec):
+                        o = sec_off + i * 40
+                        rsize, rptr = struct.unpack_from("<II", data, o + 16)
+                        chars = struct.unpack_from("<I", data, o + 36)[0]
+                        if rptr > 0:
+                            first_raw = min(first_raw, rptr)
+                        if rsize > 0 and (chars & IMAGE_SCN_MEM_EXECUTE):
+                            ranges.append((rptr, min(n, rptr + rsize)))
+                    ranges.append((0, min(n, first_raw)))
+                    return _merge_ranges(ranges)
+
+        # 2. Linux ELF (\x7fELF, little-endian 32/64-bit)
+        if data[:4] == b"\x7fELF" and data[5] == 1:
+            ei_class = data[4]
+            PF_X = 0x1
+            PT_LOAD = 1
+            if ei_class == 2 and n >= 64:
+                e_phoff = struct.unpack_from("<Q", data, 0x20)[0]
+                e_phentsize, e_phnum = struct.unpack_from("<HH", data, 0x36)
+                if e_phentsize >= 56 and e_phoff + e_phentsize * e_phnum <= n:
+                    ranges = [(0, min(n, e_phoff + e_phentsize * e_phnum))]
+                    for i in range(e_phnum):
+                        po = e_phoff + i * e_phentsize
+                        p_type, p_flags = struct.unpack_from("<II", data, po)
+                        p_offset, _vaddr, _paddr, p_filesz = struct.unpack_from("<QQQQ", data, po + 8)
+                        if p_type == PT_LOAD and (p_flags & PF_X) and p_filesz > 0:
+                            ranges.append((p_offset, min(n, p_offset + p_filesz)))
+                    return _merge_ranges(ranges)
+            elif ei_class == 1 and n >= 52:
+                e_phoff = struct.unpack_from("<I", data, 0x1C)[0]
+                e_phentsize, e_phnum = struct.unpack_from("<HH", data, 0x2A)
+                if e_phentsize >= 32 and e_phoff + e_phentsize * e_phnum <= n:
+                    ranges = [(0, min(n, e_phoff + e_phentsize * e_phnum))]
+                    for i in range(e_phnum):
+                        po = e_phoff + i * e_phentsize
+                        p_type, p_offset, _vaddr, _paddr, p_filesz, _memsz, p_flags = struct.unpack_from("<IIIIIII", data, po)
+                        if p_type == PT_LOAD and (p_flags & PF_X) and p_filesz > 0:
+                            ranges.append((p_offset, min(n, p_offset + p_filesz)))
+                    return _merge_ranges(ranges)
+
+        # 3. macOS Mach-O 64-bit or Universal/Fat binary
+        magic_le = struct.unpack_from("<I", data, 0)[0]
+        magic_be = struct.unpack_from(">I", data, 0)[0]
+        if magic_le == 0xFEEDFACF:
+            return _merge_ranges(_macho64_protected_ranges(data, 0, n))
+        if magic_be == 0xCAFEBABE and n >= 8:
+            nfat = struct.unpack_from(">I", data, 4)[0]
+            if 0 < nfat <= 16 and 8 + nfat * 20 <= n:
+                ranges = [(0, 8 + nfat * 20)]
+                for i in range(nfat):
+                    fo = 8 + i * 20
+                    _cpu, _sub, offset, size, _align = struct.unpack_from(">IIIII", data, fo)
+                    if offset + size <= n:
+                        ranges.extend(_macho64_protected_ranges(data, offset, offset + size))
+                return _merge_ranges(ranges)
+    except Exception:
+        return []
+
+    return []
+
+
+def _overlaps_protected(pos, length, protected_ranges):
+    if not protected_ranges:
+        return False
+    end = pos + length
+    lo, hi = 0, len(protected_ranges) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        rs, re_ = protected_ranges[mid]
+        if end <= rs:
+            hi = mid - 1
+        elif pos >= re_:
+            lo = mid + 1
+        else:
+            return True
+    return False
+
+
+def _count_sub(data, needle, protected_ranges=None):
+    """Count non-overlapping occurrences in bytes-like/mmap data outside protected code ranges."""
     count = 0
     start = 0
+    nlen = len(needle)
     while True:
         idx = data.find(needle, start)
         if idx < 0:
             return count
-        count += 1
-        start = idx + len(needle)
+        if not _overlaps_protected(idx, nlen, protected_ranges):
+            count += 1
+        start = idx + nlen
 
 
-def _client_gate_state(data):
-    old = _count_sub(data, MANAGER_CLIENT_GATE_OLD)
-    new = _count_sub(data, MANAGER_CLIENT_GATE_NEW)
+def _client_gate_state(data, protected_ranges=None):
+    if protected_ranges is None:
+        protected_ranges = _get_protected_ranges(data)
+    old = _count_sub(data, MANAGER_CLIENT_GATE_OLD, protected_ranges)
+    new = _count_sub(data, MANAGER_CLIENT_GATE_NEW, protected_ranges)
     if old == 0 and new == 0:
         return "not_applicable"
     if old == 0:
@@ -218,36 +386,103 @@ def _client_gate_state(data):
 
 
 def _apply_client_gate(data):
-    """Apply the equal-length ineligible -> inexigible rename.
+    """Apply the equal-length ineligible -> inexigible rename outside executable code sections.
 
-    Returns (new_data, replaced_count).  Versions without the literal are
-    left untouched, so this remains compatible with older Antigravity builds.
+    Returns (new_data, replaced_count). Versions without the literal are left untouched.
     """
-    count = _count_sub(data, MANAGER_CLIENT_GATE_OLD)
-    if count:
-        data = data.replace(MANAGER_CLIENT_GATE_OLD, MANAGER_CLIENT_GATE_NEW)
-    return data, count
+    protected = _get_protected_ranges(data)
+    nlen = len(MANAGER_CLIENT_GATE_OLD)
+
+    if not protected:
+        count = _count_sub(data, MANAGER_CLIENT_GATE_OLD)
+        if count:
+            data = data.replace(MANAGER_CLIENT_GATE_OLD, MANAGER_CLIENT_GATE_NEW)
+        return data, count
+
+    buf = data if isinstance(data, bytearray) else bytearray(data)
+    count = 0
+    start = 0
+    while True:
+        idx = buf.find(MANAGER_CLIENT_GATE_OLD, start)
+        if idx < 0:
+            break
+        if not _overlaps_protected(idx, nlen, protected):
+            buf[idx:idx + nlen] = MANAGER_CLIENT_GATE_NEW
+            count += 1
+        start = idx + nlen
+
+    if isinstance(data, bytes):
+        return (bytes(buf) if count else data), count
+    return buf, count
 
 
-def get_status(path):
+def _verify_protected_ranges_intact(before_bytes, after_bytes, protected_ranges, allowed_write=None):
+    """Verify no protected header/code byte changed outside the exact Gate 1 patch span."""
+    if len(before_bytes) != len(after_bytes):
+        raise RuntimeError(f"binary size changed ({len(before_bytes)} -> {len(after_bytes)})")
+    for rs, re_ in protected_ranges:
+        if allowed_write is not None:
+            aw_s, aw_e = allowed_write
+            if rs < aw_e and aw_s < re_:
+                if rs < aw_s and before_bytes[rs:aw_s] != after_bytes[rs:aw_s]:
+                    raise RuntimeError("unexpected modification in executable section before auth gate")
+                if aw_e < re_ and before_bytes[aw_e:re_] != after_bytes[aw_e:re_]:
+                    raise RuntimeError("unexpected modification in executable section after auth gate")
+                continue
+        if before_bytes[rs:re_] != after_bytes[rs:re_]:
+            raise RuntimeError(f"unexpected modification in protected binary range 0x{rs:x}..0x{re_:x}")
+
+
+def _combine_manager_status(auth_state, client_state):
+    if auth_state == "patched" and client_state in ("patched", "not_applicable"):
+        return "patched"
+    if auth_state == "unpatched" and client_state in ("unpatched", "not_applicable"):
+        return "unpatched"
+    return "partial"
+
+
+def get_detailed_status(path):
+    """Return structured status metadata for CLI display and patch orchestration."""
+    res = {
+        "status": "unknown",
+        "gate": None,
+        "auth_state": "unknown",
+        "client_state": "unknown",
+        "backup_stale": False,
+    }
     if not path or not os.path.isfile(path):
-        return ("unknown", None)
+        return res
     try:
         with _mapped(path) as d:
             try:
-                state, off, g = MANAGER_GATE.resolve(d)
+                auth_state, _off, g = MANAGER_GATE.resolve(d)
             except LookupError:
-                return ("unknown", None)
-            client_state = _client_gate_state(d)
-            if state == "patched" and client_state in ("patched", "not_applicable"):
-                final_state = "patched"
-            elif state == "unpatched" and client_state in ("unpatched", "not_applicable"):
-                final_state = "unpatched"
-            else:
-                final_state = "partial"
-            return (final_state, g)
+                return res
+            protected = _get_protected_ranges(d)
+            client_state = _client_gate_state(d, protected)
+            final_state = _combine_manager_status(auth_state, client_state)
+            res.update({
+                "status": final_state,
+                "gate": g,
+                "auth_state": auth_state,
+                "client_state": client_state,
+            })
     except OSError:
-        return ("unknown", None)
+        return res
+
+    bak = path + BAK_EXT
+    if res["status"] == "unpatched" and os.path.isfile(bak):
+        try:
+            if file_size(bak) != file_size(path) or not filecmp.cmp(path, bak, shallow=False):
+                res["backup_stale"] = True
+        except OSError:
+            pass
+    return res
+
+
+def get_status(path):
+    detail = get_detailed_status(path)
+    return (detail["status"], detail["gate"])
 
 
 def is_already_patched(path):
@@ -260,23 +495,16 @@ def _make_backup(path, refresh_allowed=False):
         if filecmp.cmp(path, bak, shallow=False):
             return
         if not refresh_allowed:
-            # Re-patching an already/partially patched binary must never
-            # overwrite the pristine backup with patched bytes.
             warn(f"Backup already exists and differs from current binary; preserving {os.path.basename(bak)}")
             return
         info(f"Backup is stale (app updated) — refreshing {os.path.basename(path)}{BAK_EXT}")
     else:
         info(f"Creating backup -> {os.path.basename(path)}{BAK_EXT}")
     if sys.platform == "darwin":
-        # Файлы внутри .app часто несут uchg-флаг: даже root получает
-        # Errno 1 Operation not permitted при copy2 без предварительного chflags.
         ensure_macos_writable(path)
     try:
         shutil.copy2(path, bak)
     except (PermissionError, OSError) as e:
-        # EPERM (errno 1) на macOS — почти всегда immutable-флаг/владелец.
-        # Одна повторная попытка после снятия флагов, затем проброс наружу,
-        # где do_patch_manager покажет понятную подсказку вместо traceback.
         need_retry = (
             sys.platform == "darwin"
             and isinstance(e, OSError)
@@ -305,29 +533,29 @@ def do_patch_manager(path):
     info(f"Target: {color(path, COLOR_CYAN)}")
     hint(f"Size: {color(format_bytes(file_size(path)), COLOR_CYAN)}")
 
-    # Проверка версии Antigravity (считывается из package.json в app.asar)
-    asar_path = find_asar_relative_to_manager(path)
-    if asar_path:
-        ver_status, ver_str = check_antigravity_version(asar_path)
-        if ver_status == VersionStatus.TOO_OLD:
-            err(f"Unsupported version: {ver_str}")
-            err(f"Minimum required: {MIN_ANTIGRAVITY_VERSION}")
-            hint("Please update Antigravity and try again.")
-            if not confirmed("Proceed anyway?"):
-                return
-        elif ver_status == VersionStatus.NOT_FOUND:
-            warn("Could not detect Antigravity version (package.json not found in ASAR).")
-            if not confirmed("Proceed without version check?"):
-                return
-        elif ver_status == VersionStatus.PARSE_ERROR:
-            warn(f"Could not parse version string: {ver_str}")
-            if not confirmed("Proceed anyway?"):
-                return
+    ver_status, ver_str = check_manager_version(path)
+    if ver_status == VersionStatus.TOO_OLD:
+        err(f"Unsupported version: {ver_str}")
+        err(f"Minimum required: {MIN_ANTIGRAVITY_VERSION}")
+        hint("Please update Antigravity and try again.")
+        if not confirmed("Proceed anyway?"):
+            return
+    elif ver_status == VersionStatus.NOT_FOUND:
+        warn("Could not detect Antigravity version (app.asar or versioned path not found).")
+        if not confirmed("Proceed without version check?"):
+            return
+    elif ver_status == VersionStatus.PARSE_ERROR:
+        warn(f"Could not parse version string: {ver_str}")
+        if not confirmed("Proceed anyway?"):
+            return
     print()
 
     write_success = False
     off = 0
+    auth_gate_applied_now = False
     client_gate_replaced = 0
+    client_state = "unknown"
+
     for attempt in range(2):
         if is_locked(path):
             if attempt == 0:
@@ -341,6 +569,7 @@ def do_patch_manager(path):
             return
 
         matched_gate = None
+        force_repatch = False
         try:
             with _mapped(path) as d:
                 try:
@@ -349,32 +578,21 @@ def do_patch_manager(path):
                     err(f"{e}")
                     handle_patch_failure()
                     return
-                client_state = _client_gate_state(d)
-                fully_patched = (
-                    kind == "patched"
-                    and client_state in ("patched", "not_applicable")
-                )
-                partially_patched = (
-                    not fully_patched
-                    and (kind == "patched" or client_state == "patched")
-                )
-                if fully_patched:
+                protected = _get_protected_ranges(d)
+                client_state = _client_gate_state(d, protected)
+                combined = _combine_manager_status(kind, client_state)
+                if combined == "patched":
                     hint("Antigravity Manager already patched (auth + client gate).")
                     if not confirm_with_captcha("Apply patch anyway?"):
                         return
-                elif partially_patched:
+                    force_repatch = True
+                elif combined == "partial":
                     hint("Partially patched — applying the missing gate.")
         except OSError as e:
             err(f"Read error: {e}")
             return
 
-        # Do not overwrite a pristine backup when re-patching a patched or
-        # partially patched binary.  A refresh is only safe when both gates
-        # are still unpatched (i.e. the app was updated).
-        refresh_backup = (
-            kind == "unpatched"
-            and client_state in ("unpatched", "not_applicable")
-        )
+        refresh_backup = (combined == "unpatched")
         try:
             _make_backup(path, refresh_allowed=refresh_backup)
         except (PermissionError, OSError) as e:
@@ -390,37 +608,38 @@ def do_patch_manager(path):
             return
 
         try:
-            if os.name == "nt":
-                # Windows: прямая запись с проверкой блокировки
-                with open(path, "r+b") as f:
-                    bdata = bytearray(f.read())
+            source_path = path
+            bak = path + BAK_EXT
+            if force_repatch and os.path.isfile(bak) and file_size(bak) == file_size(path):
+                if get_status(bak)[0] == "unpatched":
+                    source_path = bak
 
-                    # Валидация (offset, границы, размер) и применение патча
-                    bdata = apply_patches_to_data(bdata, [(off, matched_gate)])
-                    bdata, client_gate_replaced = _apply_client_gate(bdata)
-                    if _count_sub(bdata, MANAGER_CLIENT_GATE_OLD):
-                        raise RuntimeError("client gate literal remains after patch")
+            with open(source_path, "rb") as f:
+                orig_bytes = f.read()
 
-                    f.seek(0)
-                    f.write(bdata)
-                    f.flush()
-                    os.fsync(f.fileno())
+            bdata = bytearray(orig_bytes)
+            src_kind, src_off, src_gate = MANAGER_GATE.resolve(bdata)
+            off = src_off
+            matched_gate = src_gate
+            protected = _get_protected_ranges(bdata)
+
+            allowed_write = None
+            if src_kind == "unpatched" or force_repatch:
+                bdata = apply_patches_to_data(bdata, [(src_off, src_gate)])
+                auth_gate_applied_now = True
+                allowed_write = (src_off, src_off + len(src_gate.fix))
             else:
-                # POSIX: атомарная замена через временный файл
-                with open(path, "rb") as f:
-                    bdata = bytearray(f.read())
+                auth_gate_applied_now = False
 
-                # Валидация (offset, границы, размер) и применение патча
-                bdata = apply_patches_to_data(bdata, [(off, matched_gate)])
-                bdata, client_gate_replaced = _apply_client_gate(bdata)
-                if _count_sub(bdata, MANAGER_CLIENT_GATE_OLD):
-                    raise RuntimeError("client gate literal remains after patch")
+            bdata, client_gate_replaced = _apply_client_gate(bdata)
+            if _count_sub(bdata, MANAGER_CLIENT_GATE_OLD, protected):
+                raise RuntimeError("client gate literal remains in data section after patch")
 
-                # Атомарная замена с безопасным временным файлом
-                # (на macOS каталог .app может нести uchg — снимаем перед mkstemp)
-                if sys.platform == "darwin":
-                    ensure_macos_writable(path)
-                atomic_replace_posix(path, bytes(bdata))
+            _verify_protected_ranges_intact(orig_bytes, bdata, protected, allowed_write=allowed_write)
+
+            if sys.platform == "darwin":
+                ensure_macos_writable(path)
+            atomic_replace(path, bytes(bdata))
 
             write_success = True
             break
@@ -444,7 +663,6 @@ def do_patch_manager(path):
             handle_patch_failure()
             return
         except OSError as e:
-            # EPERM вне PermissionError (на всякий случай) — та же подсказка про sudo/флаги
             if e.errno in (errno.EPERM, errno.EACCES) and attempt == 0 and sys.platform == "darwin":
                 warn(f"Write blocked by macOS (flags/owner): {e}")
                 ensure_macos_writable(path)
@@ -467,27 +685,32 @@ def do_patch_manager(path):
     resign_macos_bundle(path)
     resign_macos_binary(path)
     print()
-    step("Patch manager binary", True, matched_gate.desc)
+    gate1_note = matched_gate.desc if auth_gate_applied_now else f"{matched_gate.desc} (already patched)"
+    step("Patch manager auth gate", True, gate1_note)
     if client_gate_replaced:
         step(
             "Patch manager client gate",
             True,
             f"{MANAGER_CLIENT_GATE_DESC} ({client_gate_replaced} occurrences)",
         )
+    elif client_state == "patched":
+        step("Patch manager client gate", True, f"{MANAGER_CLIENT_GATE_DESC} (already patched)")
     print()
     panel_rows = [
         ("Target", os.path.basename(path)),
-        ("Gate", f"{matched_gate.desc} @ 0x{off:x}"),
+        ("Auth gate", f"{matched_gate.desc} @ 0x{off:x}" + ("" if auth_gate_applied_now else " (kept)")),
     ]
     if client_gate_replaced:
         panel_rows.append(
             ("Client gate", f"{MANAGER_CLIENT_GATE_DESC} ({client_gate_replaced})")
         )
+    elif client_state == "patched":
+        panel_rows.append(("Client gate", f"{MANAGER_CLIENT_GATE_DESC} (already patched)"))
     if hash_before and hash_after:
         panel_rows.append(("Before", f"{hash_before[:8]}...{hash_before[56:]}"))
         panel_rows.append(("After", f"{hash_after[:8]}...{hash_after[56:]}"))
     print_panel("PATCH COMPLETE", panel_rows)
-    hint("Restart Antigravity/Antigravity IDE for the changes to take effect.")
+    hint("Restart Antigravity for the changes to take effect.")
 
 
 def do_restore_manager(path):
@@ -502,9 +725,37 @@ def do_restore_manager(path):
         warn(f"No backup for {os.path.basename(path)} (nothing to restore).")
         return
 
+    cur_size = file_size(path)
+    bak_size = file_size(bak)
+    if bak_size <= 0:
+        err(f"Backup file is empty or unreadable: {bak}")
+        return
+
+    if bak_size != cur_size:
+        warn(
+            f"Backup size ({format_bytes(bak_size)}) differs from current binary "
+            f"({format_bytes(cur_size)}) — backup may belong to an older Antigravity version!"
+        )
+        warn("Restoring a mismatched binary can prevent Antigravity from starting.")
+        if not confirmed("Restore mismatched backup anyway?"):
+            hint("Restore cancelled.")
+            return
+
+    bak_status, _ = get_status(bak)
+    if bak_status in ("patched", "partial"):
+        warn(f"Backup file itself appears to be {bak_status} (not a clean original)!")
+        if not confirmed(f"Restore this {bak_status} backup anyway?"):
+            hint("Restore cancelled.")
+            return
+    elif bak_status == "unknown":
+        warn("Backup file does not match known Antigravity Manager signatures.")
+        if not confirmed("Restore unverified backup anyway?"):
+            hint("Restore cancelled.")
+            return
+
     status, _ = get_status(path)
     if status not in ("patched", "partial"):
-        warn("Manager is not patched — skipping restore (backup may be a different build).")
+        warn("Manager is currently not patched — skipping restore.")
         if not confirmed("Restore from backup anyway?"):
             hint("Restore cancelled.")
             return
@@ -519,16 +770,11 @@ def do_restore_manager(path):
 
     hash_before = file_hash(path)
     try:
-        if os.name == "nt":
-            shutil.copy2(bak, path)
-        else:
-            # Читаем бэкап в память
-            with open(bak, "rb") as f:
-                bak_data = f.read()
-
-            # Атомарная замена с метаданными из бэкапа
-            atomic_replace_posix(path, bak_data, meta_source=bak)
-
+        with open(bak, "rb") as f:
+            bak_data = f.read()
+        if sys.platform == "darwin":
+            ensure_macos_writable(path)
+        atomic_replace(path, bak_data, meta_source=bak, preserve_times=True)
         fix_posix_permissions(path)
     except Exception as e:
         err(f"Restore error: {e}")
