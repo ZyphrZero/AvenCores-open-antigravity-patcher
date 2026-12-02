@@ -5,7 +5,7 @@
 [简体中文](./README.md) | **English**
 
 [![Python](https://img.shields.io/badge/Python-3.x-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/Version-1.3.9-2ea44f?style=for-the-badge)](./source/patcher/constants.py)
+[![Version](https://img.shields.io/badge/Version-1.4.0-2ea44f?style=for-the-badge)](./source/patcher/constants.py)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-555555?style=for-the-badge)](#requirements)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](./LICENSE)
 
@@ -43,9 +43,9 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity 2.0
   - Machine-code signature patch (`hasValidAuth=true`) for both x86-64 and ARM64;
   - Client-side eligibility gate patch for **Antigravity 2.35.1+ (verified through 2.37.0)**: renames `ineligible` to equal-length `inexigible` (10 bytes -> 10 bytes), preserving binary size and all offsets;
   - Detects `partial` patch states and fills in the missing gate without overwriting an existing pristine `.agybak` backup.
-- **Antigravity IDE (`main.js`) patch**: Bypasses the `isGoogleInternal` check and clears VS Code bytecode caches (`CachedData`, `Code Cache/js`), supporting both `resources/app/out/main.js` and `resources/app/main.js`.
-- **Antigravity CLI (`agy`) patch**: Removes the "Eligibility Check" gate at the machine-code level via `MultiGate` for x86-64 and ARM64 (including CLI 1.2.7+ ARM64 `w2`/`w4` multi-site patching).
-- **VS Code extension patch**: Injects a re-download guard into `extension.js`, disables `isChannelChanged` overwrite checks, and patches the downloaded `~/.gemini/bin/antigravity` binary with the CLI patch.
+- **Antigravity IDE (`main.js` + 2.9+ bundled backend) patch**: Bypasses `isGoogleInternal` and clears VS Code bytecode caches; on **Antigravity IDE 2.9+**, also patches the bundled extension loader (`extensions/agy/vscode/extension.js`) and `~/.gemini/bin/agy` backend (`hasValidAuth` + CLI gates), with non-interactive `--check-ide` / `--patch-ide` / `--restore-ide` CLI flags.
+- **Antigravity CLI (`agy`) multi-gate patch**: Removes "Eligibility Check" gates at the machine-code level via `MultiGate` across x86-64 and ARM64 (**verified through CLI 1.5.22** on Linux glibc/musl, macOS, and Windows), covering `IneligibilityFromResult` (`rax` / `w4` / `w8`), inline `handleAuthResult.func1` (`rcx` / `w2`), and `(*AuthStatus).EligibilityError`.
+- **VS Code extension patch (1.12 / 1.13+ minified support)**: Supports both legacy and **minified 1.12.0 / 1.13.0+** `extension.js` installers while patching both `hasValidAuth` and CLI gates in `~/.gemini/bin/agy` (`antigravity`).
 - **Safe & reversible**: Creates backups (`.bak` / `.agybak` / `.vscodebak`) before modifying files; uses atomic replacement (`tempfile.mkstemp` + `fsync` + `os.replace`) on Linux/macOS (preserves permissions/ownership, refuses symlinks, does not fail on running binaries); automatically ad-hoc re-signs patched binaries/bundles and removes quarantine flags on macOS.
 - **Cross-platform elevation & update checks**: Automatic UAC prompt on Windows, `sudo` relaunch prompt on Linux/macOS, and built-in GitHub release update checks.
 
@@ -62,10 +62,10 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity 2.0
 | Option | Item | Description |
 | --- | --- | --- |
 | **PATCH** | | |
-| `1` | Antigravity IDE patch | Patch Antigravity IDE `main.js` (`isGoogleInternal` bypass) |
+| `1` | Antigravity IDE patch | Patch Antigravity IDE `main.js` (plus 2.9+ bundled installer & `~/.gemini/bin/agy` backend) |
 | `2` | Antigravity 2.0 patch | Patch Antigravity Manager `language_server` (`hasValidAuth` + 2.35.1+ `ineligible` dual gate) |
-| `3` | Antigravity CLI (agy) patch | Patch `agy` / `agy.exe` binary (remove Eligibility Check) |
-| `4` | Antigravity VS Code Patch | Patch `google.google-antigravity` `extension.js` + `~/.gemini/bin/antigravity` (requires patched Antigravity 2.0) |
+| `3` | Antigravity CLI (agy) patch | Patch `agy` / `agy.exe` binary (remove 1.5.22+ multi-gate Eligibility Check) |
+| `4` | Antigravity VS Code Patch | Patch `google.google-antigravity` (including 1.12/1.13+) `extension.js` + `~/.gemini/bin/agy` backend |
 | **RESTORE** | | |
 | `5` | Antigravity IDE | Restore original `main.js` from backup |
 | `6` | Antigravity 2.0 | Restore original `language_server` from `.agybak` |
@@ -104,6 +104,11 @@ python3 main.py /usr/local/bin/agy
 python3 main.py "/Applications/Antigravity IDE.app"
 python3 main.py "/Applications/Antigravity.app"
 python3 main.py /usr/local/bin/agy
+
+# Non-interactive Antigravity IDE flags (check / patch / restore)
+python main.py --check-ide
+python main.py --patch-ide "C:\Users\<username>\AppData\Local\Programs\Antigravity IDE"
+python main.py --restore-ide "C:\Users\<username>\AppData\Local\Programs\Antigravity IDE"
 ```
 
 > If a `main.js` file exists in the current working directory, the patcher will pick it up first. Avoid launching `python main.py` from a directory containing an unrelated `main.js`.
@@ -138,7 +143,7 @@ python3 main.py /usr/local/bin/agy
 
 > ⚠️ **Scope notice**: This patcher modifies local client files only to remove client-side gates. It **cannot** bypass Google server-side license checks or IP-based location enforcement; a supported-region network egress and valid account state are still required.
 
-### 1. Antigravity IDE (`main.js`)
+### 1. Antigravity IDE (`main.js` & 2.9+ Bundled Backend)
 
 Replaces the `isGoogleInternal` guard right after `resetIsTierGCPTos()` with an unconditional `true`:
 
@@ -146,7 +151,8 @@ Replaces the `isGoogleInternal` guard right after `resetIsTierGCPTos()` with an 
 resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 ```
 
-After patching, VS Code bytecode caches (`CachedData` and `Code Cache/js`) are cleared automatically. The original file is backed up as `main.js.bak` and can be restored via **RESTORE → `5`**.
+- **IDE 2.9+ bundled backend**: Starting in Antigravity IDE 2.9, the bundled extension `extensions/agy/vscode/extension.js` downloads and spawns `~/.gemini/bin/agy`. The patcher validates all signatures upfront, injects a `.agybak`-guarded early return into the bundled loader (preventing background updates from overwriting the patched binary), and patches both `MANAGER_GATE` (`hasValidAuth=true`) and `CLI_GATE` in `~/.gemini/bin/agy`.
+- **Safe backups & cache cleanup**: Automatically clears `CachedData` and `Code Cache/js`; archives previous backups as `main.js.bak.<timestamp>` when the IDE updates; reversible via **RESTORE → `5`** (or `--restore-ide`).
 
 ### 2. Antigravity 2.0 / Manager (`language_server`)
 
@@ -172,21 +178,25 @@ Verified Antigravity 2.0 builds (for reference only — the patcher scans signat
 
 ### 3. Antigravity CLI (`agy`)
 
-`agy` / `agy.exe` is a standalone Go binary patched at the machine-code level via `MultiGate.resolve_all()`:
+`agy` / `agy.exe` is a standalone Go binary patched at the machine-code level via `MultiGate.resolve_all()` across x86-64 and ARM64 (Linux glibc/musl, macOS, Windows — **verified through 1.5.22**):
 
-- **x86-64**: Matches `test rax, rax; je; cmp byte ptr [rax+8], 0; jne; call` and replaces `cmp byte ptr [rax+8], 0` with `test rax, rax; nop` (`48 85 c0 90`), making the branch always take the eligible path.
-- **ARM64**: Supports both legacy `w1` builds and CLI 1.2.7+ inline `w2` (`mov w2, #1` / `22 00 80 52`) + helper `w4` (`mov w4, #1` / `24 00 80 52`) sites, patching all matches.
-- **Safety**: Refuses to patch if no signature matches; validates bounds and equal length before writing; refuses symlinks; reversible via **RESTORE → `7`**. Official CLI release compatibility can be verified via `test-agy/test_cli_releases.py`.
+- **x86-64**:
+  - `CLI_GATE_X64` (`IneligibilityFromResult`): Replaces `cmp byte ptr [rax+8], 0` with `test rax, rax; nop` (`48 85 c0 90`);
+  - `CLI_GATE_X64_RCX` (CLI 1.5.x+ inline `handleAuthResult.func1`): Replaces `cmp byte ptr [rcx+8], 0` with `test rcx, rcx; nop` (`48 85 c9 90`) so the caller immediately takes the eligible branch;
+  - `CLI_GATE_ELIG_ERR_X64` (CLI 1.5.x+ `(*AuthStatus).EligibilityError`): Writes `xor eax, eax; xor ebx, ebx; ret` (`31 c0 31 db c3`) at function entry so local wait/TUI/`agy -p` paths always receive `nil`.
+- **ARM64**:
+  - Covers legacy `w1`, CLI 1.2.7+ inline `w2` (`mov w2, #1` / `22 00 80 52`), helper `w4` (`mov w4, #1` / `24 00 80 52`), and **CLI 1.5.22+** helper `w8` (`mov w8, #1` / `28 00 80 52`);
+  - `CLI_GATE_ELIG_ERR_ARM64` (CLI 1.5.x+ `(*AuthStatus).EligibilityError`): Writes `mov x0, xzr; mov x1, xzr; ret` (`e0 03 1f aa e1 03 1f aa c0 03 5f d6`) at function entry.
+- **Partial-state & backup safety**: Binaries patched by older single-gate patchers report `partial` and are upgraded in place while **preserving the pristine `.agybak`**; reversible via **RESTORE → `7`**. Official CLI release compatibility can be verified via `test-agy/test_cli_releases.py`.
 
 ### 4. Google Antigravity VS Code Extension
 
-> ⚠️ **Prerequisite**: Install Antigravity 2.0 and apply **PATCH → `2`** before running **PATCH → `4`**.
+The `google.google-antigravity` extension checks for updates and re-downloads its backend binary on startup and in the background. Both legacy and **minified 1.12.0 / 1.13.0+** `extension.js` builds are supported:
 
-The `google.google-antigravity` extension checks for updates and re-downloads its backend binary on startup. The patch applies two edits to `extension.js`:
-
-1. **Re-download guard**: Injects a check after `outputChannel.appendLine('[INSTALL] Checking Antigravity releases...')` that immediately returns an existing binary (`targetPathOverride` or `~/.gemini/bin`) to skip version checks and re-downloads.
-2. **Disable channel-change overwrite**: Replaces `const isChannelChanged = manifestFetched && lastInstalledUrl !== releaseBaseUrl;` with `const isChannelChanged = false;`.
-3. **CLI binary patch**: Applies the `agy` patch to the downloaded binary in `~/.gemini/bin/antigravity` (or `agy`).
+1. **Overwrite guard**:
+   - **1.12.0 / 1.13.0+ (minified loader)**: Injects an early return in `acquire()` whenever both the target binary and its `.agybak` backup exist, bypassing manifest/sidecar checks and background overwrites;
+   - **Legacy (`< 1.12`)**: Injects a skip-download check after `Checking Antigravity releases...` and forces `isChannelChanged = false`.
+2. **Backend binary patch (`~/.gemini/bin`)**: Patches both `MANAGER_GATE` (`hasValidAuth=true`) and `CLI_GATE` on the downloaded `~/.gemini/bin/agy` (or `antigravity`) binary.
 
 Creates `extension.js.vscodebak` before editing. Run **Developer: Reload Window** in VS Code afterward. Reversible via **RESTORE → `8`**.
 
@@ -205,10 +215,8 @@ Creates `extension.js.vscodebak` before editing. Run **Developer: Reload Window*
 
 | Target / Platform | Method | Minimum Supported Version |
 | --- | --- | --- |
-| **Antigravity 2.0** | Reads `version` from `package.json` inside `app.asar` | `>= 2.15.0` |
-| **Antigravity IDE (Windows)** | Registry `DisplayVersion` | `>= 2.5.5` |
-| **Antigravity IDE (Linux)** | `dpkg-query` / `rpm` / sibling `package.json` | `>= 2.5.5` |
-| **Antigravity IDE (macOS)** | `.app/Contents/Resources/app/package.json` | `>= 2.5.5` |
+| **Antigravity 2.0** | Reads `version` from `package.json` inside `app.asar` (or `.antigravity-server/bin/<ver>`) | `>= 2.15.0` |
+| **Antigravity IDE (All OSes)** | Reads `ideVersion` from target `product.json` first, falling back to Windows Registry / `Info.plist` / `dpkg` / `rpm` | `>= 2.5.5` |
 
 ---
 
@@ -275,6 +283,10 @@ pip install -r requirements.txt
 
 # Run Manager client-gate unit tests
 python -m unittest test_manager_ineligible -v
+
+# Run IDE, bundled backend, and CLI multi-gate unit tests from repo root
+cd ..
+python -m unittest discover -s tests -v
 ```
 
 Verify signatures against the latest official `agy` CLI releases (downloads release archives; see [test-agy/AGENTS.md](./test-agy/AGENTS.md)):
@@ -321,11 +333,14 @@ From `source/` with your virtual environment activated (commands also listed in 
 │   └── patcher/
 │       ├── constants.py                        # Version constants & registry keys
 │       ├── cli.py                              # Interactive CLI menu & user prompts
-│       ├── ide/                                # Antigravity IDE (main.js) discovery & patcher
+│       ├── ide/                                # Antigravity IDE (main.js, 2.9+ bundled backend & direct CLI flags)
 │       ├── manager/                            # Antigravity 2.0 (language_server) discovery & dual-gate patcher
 │       ├── agy/                                # Antigravity CLI (agy) discovery & machine-code patcher
 │       ├── vscode/                             # VS Code extension & ~/.gemini/bin patcher
 │       └── utils/                              # Elevation, atomic replace, macOS signing, hashing & updater
+├── tests/                                      # IDE, bundled backend, loader & CLI multi-gate unit tests
+│   ├── test_backend.py
+│   └── test_ide.py
 └── test-agy/
     ├── AGENTS.md                               # CLI signature verification & reverse-engineering guide
     └── test_cli_releases.py                    # Official CLI release signature regression test
@@ -337,4 +352,4 @@ From `source/` with your virtual environment activated (commands also listed in 
 
 - Licensed under **GPL-3.0**. See [LICENSE](./LICENSE) for the full text.
 - Upstream project: [AvenCores/open-antigravity-patcher](https://github.com/AvenCores/open-antigravity-patcher) / [trustybird/AvenCores-open-antigravity-patcher](https://github.com/trustybird/AvenCores-open-antigravity-patcher).
-- Portions of this project incorporate ideas and solutions from [QNIX-Dev/eligibility-antigravity-patcher](https://github.com/QNIX-Dev/eligibility-antigravity-patcher) (MIT License), retaining original copyright notices and attribution.
+- Portions of this project incorporate ideas and solutions from [QNIX-Dev/eligibility-antigravity-patcher](https://github.com/QNIX-Dev/eligibility-antigravity-patcher) (MIT License), [Tupopika228/AvenCores-open-antigravity-patcher](https://github.com/Tupopika228/AvenCores-open-antigravity-patcher), and [Fussion-puff/AvenCores-open-antigravity-patcher](https://github.com/Fussion-puff/AvenCores-open-antigravity-patcher) (GPL-3.0), retaining original copyright notices and attribution.

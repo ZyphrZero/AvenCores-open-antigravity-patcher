@@ -218,6 +218,39 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                     status, "unpatched",
                     "expected fresh 'unpatched' binary in %s, got %r" % (asset, status))
 
+    def test_modern_eligibility_gates_unique_per_arch(self):
+        """1.5.21+ x64 & 1.5.22+ arm64: multi-gates match exactly once per arch without cross-arch hits."""
+        ver_parts = [int(p) for p in self.tag.lstrip("v").split(".") if p.isdigit()]
+        if tuple(ver_parts) < (1, 5, 21):
+            self.skipTest("modern EligibilityError / rcx / w8 gates apply to >= 1.5.21")
+
+        x64_gates = [agy.CLI_GATE_X64, agy.CLI_GATE_X64_RCX, agy.CLI_GATE_ELIG_ERR_X64]
+        arm_gates = [agy.CLI_GATE_ARM64_W2, agy.CLI_GATE_ELIG_ERR_ARM64]
+        if tuple(ver_parts) >= (1, 5, 22):
+            arm_gates.append(agy.CLI_GATE_ARM64_W8)
+
+        for asset, path in self.cases:
+            with open(path, "rb") as f:
+                data = f.read()
+            is_x64 = "_x64" in asset
+            is_arm64 = "_arm64" in asset
+            expected = x64_gates if is_x64 else arm_gates if is_arm64 else []
+            forbidden = arm_gates if is_x64 else x64_gates if is_arm64 else []
+
+            for gate in expected:
+                with self.subTest(asset=asset, gate=gate.desc):
+                    kind, offsets = gate.find(data)
+                    self.assertEqual(kind, "unpatched")
+                    self.assertEqual(
+                        len(offsets), 1,
+                        "%s: expected exactly 1 match for %r, got %d"
+                        % (asset, gate.desc, len(offsets)),
+                    )
+            for gate in forbidden:
+                with self.subTest(asset=asset, forbidden=gate.desc):
+                    with self.assertRaises(LookupError):
+                        gate.find(data)
+
     def test_patch_roundtrip_on_copies(self):
         """Patch -> patched -> restore -> unpatched на временных копиях."""
         for asset, path in self.cases:

@@ -14,6 +14,7 @@ from patcher.utils.console import (
     step,
     print_panel,
 )
+from patcher.utils.atomic import atomic_write_text
 from patcher.utils.file import (
     file_hash,
     file_size,
@@ -61,16 +62,42 @@ PART2_RE = re.compile(
 PART2_DONE_RE = re.compile(r"const\s+isChannelChanged\s*=\s*false\s*;")
 PART2_REPLACEMENT = "const isChannelChanged = false;"
 
+# 1.12/1.13+: минифицированный загрузчик запускает и фоновое обновление.
+# Возврат до проверки sidecar/manifest сохраняет пропатченный бинарь при наличии .agybak.
+MODERN_MARKER = "/* Open AG Patcher: keep patched backend */"
+MODERN_TARGET_RE = re.compile(
+    r"let\s+(?P<target>[A-Za-z_$][\w$]*)="
+    r"(?P<override>[A-Za-z_$][\w$]*)!=null\?(?P=override):"
+    r"[A-Za-z_$][\w$]*\(\),[A-Za-z_$][\w$]*="
+    r"\(0,[A-Za-z_$][\w$]*\.dirname\)\((?P=target)\);"
+)
+
 
 def is_already_patched(content):
-    """True, если обе части патча уже применены к extension.js."""
-    return (PART1_INJECT in content) and ("const isChannelChanged = false;" in content)
+    """True, если патч уже применён к extension.js (классический или минифицированный 1.12+)."""
+    return MODERN_MARKER in content or (
+        (PART1_INJECT in content) and ("const isChannelChanged = false;" in content)
+    )
 
 
 def _apply_part1(content):
     """Возвращает (новый_контент, статус). Статус: 'applied'|'already'|'not-found'."""
-    if PART1_INJECT in content:
+    if MODERN_MARKER in content or PART1_INJECT in content:
         return content, "already"
+    modern = list(MODERN_TARGET_RE.finditer(content))
+    if (
+        len(modern) == 1
+        and "targetPathOverride:" in content
+        and "[INSTALL] Initializing update check." in content
+    ):
+        match = modern[0]
+        target = match.group("target")
+        guard = (
+            MODERN_MARKER
+            + f'if(require("fs").existsSync({target})&&'
+            + f'require("fs").existsSync({target}+".agybak"))return {target};'
+        )
+        return content[:match.end()] + guard + content[match.end():], "applied"
     m = PART1_ANCHOR_RE.search(content)
     if m:
         insert_at = m.end(1)
@@ -87,6 +114,9 @@ def _apply_part1(content):
 
 def _apply_part2(content):
     """Возвращает (новый_контент, статус)."""
+    if MODERN_MARKER in content:
+        # Современный guard обходит весь загрузчик целиком, включая проверку смены канала.
+        return content, "already"
     if PART2_DONE_RE.search(content):
         # Уже пропатчено; но если рядом остался оригинальный вариант — это другой
         # экземпляр, обрабатываем его ниже.
@@ -128,7 +158,7 @@ def do_patch_vscode(extension_js_path):
     print()
 
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8", newline="") as f:
             content = f.read()
     except Exception as e:
         err(f"Read error: {e}")
@@ -154,7 +184,7 @@ def do_patch_vscode(extension_js_path):
         bak = path + BAK_EXT
         if os.path.isfile(bak):
             try:
-                with open(bak, "r", encoding="utf-8") as f:
+                with open(bak, "r", encoding="utf-8", newline="") as f:
                     new_content = f.read()
             except Exception as e:
                 warn(f"Could not read backup for re-patch: {e}")
@@ -164,15 +194,16 @@ def do_patch_vscode(extension_js_path):
     changed = new_content != content
     if changed:
         try:
-            _make_backup(path)
+            if not already:
+                _make_backup(path)
         except (PermissionError, OSError) as e:
             err(f"Backup error: {e}")
             hint("Close VS Code windows and retry. If installed as root, re-run with sudo.")
             handle_patch_failure()
             return False
         try:
-            with open(path, "w", encoding="utf-8", newline="") as f:
-                f.write(new_content)
+            atomic_write_text(path, new_content)
+            fix_posix_permissions(path)
         except PermissionError as e:
             err(f"Write error (file locked?): {e}")
             hint("Close VS Code windows and retry.")
@@ -223,7 +254,7 @@ def do_restore_vscode(extension_js_path):
         return
 
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8", newline="") as f:
             content = f.read()
     except Exception as e:
         err(f"Read error: {e}")
@@ -241,7 +272,9 @@ def do_restore_vscode(extension_js_path):
 
     hash_before = file_hash(path)
     try:
-        shutil.copy2(bak, path)
+        with open(bak, "r", encoding="utf-8", newline="") as f:
+            bak_text = f.read()
+        atomic_write_text(path, bak_text, meta_source=bak, preserve_times=True)
         fix_posix_permissions(path)
     except PermissionError as e:
         err(f"Restore error (file locked?): {e}")

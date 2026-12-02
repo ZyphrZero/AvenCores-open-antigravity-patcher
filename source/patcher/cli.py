@@ -236,9 +236,28 @@ def _format_agy_patch_label(path):
     st, _ = get_agy_status(path)
     if st == "patched":
         return "already patched", COLOR_GREEN
+    if st == "partial":
+        return "partially patched (run PATCH -> 3 to complete)", COLOR_YELLOW
     if st == "unpatched":
         return "not patched", COLOR_YELLOW
     return "unsupported build (signature not found)", COLOR_RED
+
+
+def _format_vscode_backend_label(path):
+    try:
+        from patcher.ide.backend import transform_backend
+        with open(path, "rb") as f:
+            data = f.read()
+        _, state, _ = transform_backend(data)
+        if state == "patched":
+            return "already patched (auth + CLI)", COLOR_GREEN
+        if state == "partial":
+            return "partially patched (run PATCH -> 4 to complete)", COLOR_YELLOW
+        return "not patched", COLOR_YELLOW
+    except LookupError:
+        return _format_agy_patch_label(path)
+    except OSError:
+        return "unreadable", COLOR_RED
 
 
 def _format_mgr_patch_label(path):
@@ -269,12 +288,18 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
     _kv("Target:", main_js_path if main_js_path else "Not found", COLOR_CYAN)
     if main_js_path and os.path.exists(main_js_path):
         try:
-            with open(main_js_path, "r", encoding="utf-8") as f:
+            with open(main_js_path, "r", encoding="utf-8", newline="") as f:
                 content = f.read()
             _kv("Status:", "found", COLOR_GREEN)
             patched = is_already_patched(content)
+            from patcher.ide.backend import bundle_status
+            bundled = bundle_status(main_js_path)
+            patched = patched and all(state == "patched" for state in bundled.values())
             _kv("Patch:", "already patched" if patched else "not patched",
                 COLOR_GREEN if patched else COLOR_YELLOW)
+            for component, state in bundled.items():
+                c_col = COLOR_GREEN if state == "patched" else (COLOR_RED if state in ("unsupported", "missing") else COLOR_YELLOW)
+                _kv(component + ":", state, c_col)
         except Exception:
             _kv("Status:", "unreadable", COLOR_RED)
             _kv("Patch:", "unreadable", COLOR_RED)
@@ -346,7 +371,7 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
     _kv("AGY Bin:", vscode_agy_path if vscode_agy_path else "Not found", COLOR_CYAN)
     if vscode_agy_path and os.path.isfile(vscode_agy_path):
         _kv("Status:", "found", COLOR_GREEN)
-        vbin_label, vbin_color = _format_agy_patch_label(vscode_agy_path)
+        vbin_label, vbin_color = _format_vscode_backend_label(vscode_agy_path)
         _kv("Patch:", vbin_label, vbin_color)
         size = file_size(vscode_agy_path)
         _kv("Size:", format_bytes(size), COLOR_GREEN if size > 0 else COLOR_YELLOW)
@@ -438,12 +463,22 @@ def do_patch_vscode_flow(vscode_path, vscode_agy_path, set_js_cb=None, set_agy_c
         return False
 
     # --- 1. Патчим extension.js ---
-    do_patch_vscode(vscode_path)
+    if not do_patch_vscode(vscode_path):
+        return False
 
-    # --- 2. Патчим бинарь ~/.gemini/bin/antigravity (agy-патчем) ---
+    # --- 2. Патчим бинарь ~/.gemini/bin/antigravity (или agy): auth + CLI гейты ---
     print()
     info(f"Found downloaded binary: {color(vscode_agy_path, COLOR_CYAN)}")
-    do_patch_agy(vscode_agy_path)
+    from patcher.ide.backend import patch_backend_binary
+    try:
+        patch_backend_binary(vscode_agy_path)
+        ok(f"Extension backend patched: {vscode_agy_path}")
+    except LookupError:
+        # Фолбэк для старых CLI-бинарей без встроенного MANAGER_GATE
+        do_patch_agy(vscode_agy_path)
+    except (OSError, ValueError) as e:
+        err(f"Extension backend patch failed: {e}")
+        return False
     return True
 
 

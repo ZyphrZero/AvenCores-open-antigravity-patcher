@@ -42,13 +42,21 @@ python -m unittest discover -s test-agy -v
   branch displacement и похожие вариативные байты. Loose-паттерны без хвоста дают
   false positive — так уже было, не возвращать.
 - Известные гейты (см. `source/patcher/agy/patcher.py`):
-  - `CLI_GATE_X64` — `test rax,rax; je; cmp [rax+8],0; jne; call`, фикс `48 85 c0 90`.
+  - `CLI_GATE_X64` — `IneligibilityFromResult`: `test rax,rax; je; cmp [rax+8],0; jne`, фикс `48 85 c0 90`.
+  - `CLI_GATE_X64_RCX` — CLI 1.5.x+, инлайн-проверка в `handleAuthResult.func1`:
+    `test rcx,rcx; je; cmp [rcx+8],0; jne; mov rax,rcx`, фикс `48 85 c9 90`.
+  - `CLI_GATE_ELIG_ERR_X64` — CLI 1.5.x+, вход `(*AuthStatus).EligibilityError` ->
+    `xor eax,eax; xor ebx,ebx; ret` (`31 c0 31 db c3`).
   - `CLI_GATE_ARM64` — старые билды: `cbnz x1; cbz x0; ldrb w1,[x0,#8]; tbnz w1,#0`
     + хвост `bl` + spills (два варианта хвоста через `(?:...|...)`), фикс `21 00 80 52`.
   - `CLI_GATE_ARM64_W2` — CLI 1.2.7+, **главный гейт экрана** (инлайн в функции
-    экрана): `cbnz x1; cbz x0; ldrb w2,[x0,#8]; tbnz w2,#0; bl`, фикс `22 00 80 52`.
-  - `CLI_GATE_ARM64_W4` — CLI 1.2.7+, проверка внутри хелпера: `cbz x0; ldrb w4,...`
-    + `ldp x4,x5,[x0,#0x48]`, фикс `24 00 80 52`.
+    `handleAuthResult.func1`): `cbnz x1; cbz x0; ldrb w2,[x0,#8]; tbnz w2,#0; bl`, фикс `22 00 80 52`.
+  - `CLI_GATE_ARM64_W4` — CLI 1.2.7–1.5.21, проверка внутри `IneligibilityFromResult`:
+    `cbz x0; ldrb w4,...` + `ldp x4,x5,[x0,#0x48]`, фикс `24 00 80 52`.
+  - `CLI_GATE_ARM64_W8` — CLI 1.5.22+, перекомпилированный `IneligibilityFromResult`:
+    `cbz x0; ldrb w8,[x0,#8]; tbnz w8,#0` + `ldp x8,x9,[x0,#0x48]`, фикс `28 00 80 52`.
+  - `CLI_GATE_ELIG_ERR_ARM64` — CLI 1.5.x+, вход `(*AuthStatus).EligibilityError` ->
+    `mov x0,xzr; mov x1,xzr; ret` (`e0 03 1f aa e1 03 1f aa c0 03 5f d6`).
 
 ## 4. Тест упал с `signature not found` — что делать
 

@@ -106,14 +106,18 @@ def resolve_extension_path(raw_path):
 def find_gemini_antigravity_binary():
     """Бинарь, скачиваемый расширением в ~/.gemini/bin.
     Windows: antigravity.exe / agy.exe, macOS/Linux: antigravity / agy.
-    Возвращает путь или ''. Используется ТОЛЬКО пунктом 'Antigravity VS Code Patch'."""
+    Возвращает новейший найденный файл или ''."""
     home = _user_home()
     ext = ".exe" if os.name == "nt" else ""
-    for name in ("antigravity", "agy"):
+    found = []
+    for name in ("agy", "antigravity"):
         p = os.path.join(home, ".gemini", "bin", name + ext)
         if os.path.isfile(p):
-            return p
-    return ""
+            found.append(p)
+    if not found:
+        return ""
+    found.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return found[0]
 
 
 def describe_gemini_binary_path():

@@ -5,7 +5,7 @@
 **简体中文** | [English](./README_EN.md)
 
 [![Python](https://img.shields.io/badge/Python-3.x-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/Version-1.3.9-2ea44f?style=for-the-badge)](./source/patcher/constants.py)
+[![Version](https://img.shields.io/badge/Version-1.4.0-2ea44f?style=for-the-badge)](./source/patcher/constants.py)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-555555?style=for-the-badge)](#环境要求)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](./LICENSE)
 
@@ -43,9 +43,9 @@
   - 基于 x86-64 / ARM64 机器码签名修补 `hasValidAuth=true`；
   - 针对 **Antigravity 2.35.1+（已验证至 2.37.0）** 新增客户端门控 `ineligible -> inexigible`（10 字节等长替换，不改变文件大小和偏移）；
   - 支持 `partial`（半补丁）状态识别与增量补齐，重打补丁时自动保护原始 `.agybak` 备份不被覆盖。
-- **Antigravity IDE (`main.js`) 补丁**：绕过 `isGoogleInternal` 检查并自动清理 VS Code 字节码缓存，支持 `resources/app/out/main.js` 与 `resources/app/main.js`。
-- **Antigravity CLI (`agy`) 补丁**：通过 `MultiGate` 在机器码层面移除 x86-64 / ARM64 的「Eligibility Check」拦截（包含 CLI 1.2.7+ ARM64 `w2`/`w4` 多点匹配）。
-- **VS Code 扩展补丁**：在 `extension.js` 注入防重复下载保护并禁用 `isChannelChanged` 通道检查，同时对 `~/.gemini/bin` 中的 `antigravity`/`agy` 二进制应用 CLI 补丁。
+- **Antigravity IDE (`main.js` + 2.9+ 捆绑后端) 补丁**：绕过 `isGoogleInternal` 检查并自动清理 VS Code 字节码缓存；针对 **Antigravity IDE 2.9+** 同步修补内置扩展加载器（`extensions/agy/vscode/extension.js`）及捆绑后端 `~/.gemini/bin/agy`（同时解除 `hasValidAuth` 与 CLI 资格门控），支持 `--check-ide` / `--patch-ide` / `--restore-ide` 非交互命令。
+- **Antigravity CLI (`agy`) 全架构多门控补丁**：通过 `MultiGate` 在机器码层面移除 x86-64 / ARM64 的「Eligibility Check」拦截，完整覆盖 **CLI 1.5.21 / 1.5.22+**（Linux glibc/musl、macOS、Windows）：x86-64 同步修补 `IneligibilityFromResult` (`rax`)、`handleAuthResult.func1` (`rcx`) 与 `(*AuthStatus).EligibilityError`；ARM64 同步修补 `w1`/`w2`/`w4`/`w8` 与 `(*AuthStatus).EligibilityError`。
+- **VS Code 扩展补丁（支持 1.12 / 1.13+ 压缩版）**：同时兼容旧版与 **1.12.0 / 1.13.0+ 压缩混淆版** `extension.js` 防覆写保护，并对 `~/.gemini/bin` 中的后端二进制同步应用 `hasValidAuth` + CLI 双门控补丁。
 - **安全可逆**：修改前自动备份（`.bak` / `.agybak` / `.vscodebak`）；Linux/macOS 使用同目录临时文件 + `fsync` + `os.replace` 原子替换（保留权限与属主，拒绝修改符号链接，运行中进程不阻塞替换）；macOS 修改后自动执行 ad-hoc 重签名并移除 quarantine 属性。
 - **跨平台提权与更新检查**：Windows 自动请求 UAC，Linux/macOS 提示 `sudo` 提权；支持启动自动检查和手动检查更新。
 
@@ -62,10 +62,10 @@
 | 菜单编号 | 菜单项 | 说明 |
 | --- | --- | --- |
 | **PATCH** | | |
-| `1` | Antigravity IDE patch | 修补 Antigravity IDE 的 `main.js`（绕过 `isGoogleInternal` 地区检查） |
+| `1` | Antigravity IDE patch | 修补 Antigravity IDE 的 `main.js`（及 2.9+ 内置扩展与 `~/.gemini/bin/agy` 捆绑后端） |
 | `2` | Antigravity 2.0 patch | 修补 Antigravity Manager 的 `language_server`（`hasValidAuth` + 2.35.1+ `ineligible` 双门控） |
-| `3` | Antigravity CLI (agy) patch | 修补 `agy` / `agy.exe` 二进制（移除 Eligibility Check） |
-| `4` | Antigravity VS Code Patch | 修补 `google.google-antigravity` 的 `extension.js` 及 `~/.gemini/bin/antigravity`（需先安装并修补 Antigravity 2.0） |
+| `3` | Antigravity CLI (agy) patch | 修补 `agy` / `agy.exe` 二进制（移除 1.5.22+ 全平台 Eligibility Check） |
+| `4` | Antigravity VS Code Patch | 修补 `google.google-antigravity`（含 1.12/1.13+）的 `extension.js` 及 `~/.gemini/bin/agy` 后端 |
 | **RESTORE** | | |
 | `5` | Antigravity IDE | 从备份恢复原始 `main.js` |
 | `6` | Antigravity 2.0 | 从 `.agybak` 恢复原始 `language_server` |
@@ -104,6 +104,11 @@ python3 main.py /usr/local/bin/agy
 python3 main.py "/Applications/Antigravity IDE.app"
 python3 main.py "/Applications/Antigravity.app"
 python3 main.py /usr/local/bin/agy
+
+# Antigravity IDE 非交互直连命令（检查 / 修补 / 还原）
+python main.py --check-ide
+python main.py --patch-ide "C:\Users\<username>\AppData\Local\Programs\Antigravity IDE"
+python main.py --restore-ide "C:\Users\<username>\AppData\Local\Programs\Antigravity IDE"
 ```
 
 > 若当前工作目录中直接存在 `main.js`，工具会优先使用该文件，请避免在包含其他项目 `main.js` 的目录直接运行 `python main.py`。
@@ -139,7 +144,7 @@ python3 main.py /usr/local/bin/agy
 
 > ⚠️ **作用范围说明**：本工具仅修改本地客户端文件以移除客户端侧门控，**无法**绕过 Google 服务端基于账户许可或 IP 出口地区的校验。使用服务端接口仍需受支持地区的网络出口与有效账号状态。
 
-### 1. Antigravity IDE (`main.js`)
+### 1. Antigravity IDE (`main.js` & 2.9+ 捆绑后端)
 
 将认证流程中 `resetIsTierGCPTos()` 之后的 `this.<var>.isGoogleInternal` 检查替换为无条件 `true`：
 
@@ -147,7 +152,8 @@ python3 main.py /usr/local/bin/agy
 resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 ```
 
-应用补丁后会自动清理 `CachedData` 与 `Code Cache/js` 缓存目录，确保 IDE 加载更新后的脚本。原文件备份为 `main.js.bak`，可通过 **RESTORE → `5`** 还原。
+- **IDE 2.9+ 捆绑后端联动修补**：自 Antigravity IDE 2.9 起，内置扩展 `extensions/agy/vscode/extension.js` 会下载并拉起独立后端 `~/.gemini/bin/agy`。补丁在写入前会统一校验全部签名：为内置加载器注入 `.agybak` 存在性守卫（防止后台更新覆写已修补二进制），并对 `~/.gemini/bin/agy` 同时应用 `MANAGER_GATE`（`hasValidAuth=true`）与对应架构的 `CLI_GATE`。
+- **安全备份与缓存清理**：应用补丁后自动清理 `CachedData` 与 `Code Cache/js` 缓存目录；IDE 版本升级后重打补丁会自动将旧备份归档为 `main.js.bak.<timestamp>` 并保存新版纯净备份，可通过 **RESTORE → `5`**（或 `--restore-ide`）完整还原。
 
 ### 2. Antigravity 2.0 / Manager (`language_server`)
 
@@ -173,21 +179,25 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 
 ### 3. Antigravity CLI (`agy`)
 
-`agy` / `agy.exe` 为独立 Go 可执行文件，通过 `MultiGate.resolve_all()` 支持 x86-64 与 ARM64 机器码修补：
+`agy` / `agy.exe` 为独立 Go 可执行文件，通过 `MultiGate.resolve_all()` 支持 x86-64 与 ARM64（Linux glibc/musl、macOS、Windows，已验证至 **1.5.22**）多点机器码修补：
 
-- **x86-64**：匹配 `test rax, rax; je; cmp byte ptr [rax+8], 0; jne; call`，将 `cmp byte ptr [rax+8], 0` 替换为 `test rax, rax; nop`（`48 85 c0 90`），使分支恒跳转到通过路径。
-- **ARM64**：覆盖经典 `w1` 签名及 CLI 1.2.7+ 重编译后的内联 `w2`（`mov w2, #1` / `22 00 80 52`）与辅助函数 `w4`（`mov w4, #1` / `24 00 80 52`），自动修补全部命中点。
-- **安全校验**：未找到签名时拒绝写入；写入前校验偏移范围与等长约束；拒绝修改符号链接；通过 **RESTORE → `7`** 从 `.agybak` 还原。可使用 `test-agy/test_cli_releases.py` 对官方最新 CLI 发布包进行回归签名校验。
+- **x86-64**：
+  - `CLI_GATE_X64`（`IneligibilityFromResult`）：将 `cmp byte ptr [rax+8], 0` 替换为 `test rax, rax; nop`（`48 85 c0 90`）；
+  - `CLI_GATE_X64_RCX`（CLI 1.5.x+ `handleAuthResult.func1` 内联检查）：将调用方 `cmp byte ptr [rcx+8], 0` 替换为 `test rcx, rcx; nop`（`48 85 c9 90`），使认证流程直接进入 `eligible` 分支；
+  - `CLI_GATE_ELIG_ERR_X64`（CLI 1.5.x+ `(*AuthStatus).EligibilityError`）：在函数入口写入 `xor eax, eax; xor ebx, ebx; ret`（`31 c0 31 db c3`），令本地等待/TUI/打印模式（`agy -p`）恒返回 `nil`。
+- **ARM64**：
+  - 覆盖旧版 `w1`、CLI 1.2.7+ 内联 `w2`（`mov w2, #1` / `22 00 80 52`）、辅助函数 `w4`（`mov w4, #1` / `24 00 80 52`）及 **CLI 1.5.22+** 重编译后的 `w8`（`mov w8, #1` / `28 00 80 52`）；
+  - `CLI_GATE_ELIG_ERR_ARM64`（CLI 1.5.x+ `(*AuthStatus).EligibilityError`）：在函数入口写入 `mov x0, xzr; mov x1, xzr; ret`（`e0 03 1f aa e1 03 1f aa c0 03 5f d6`），与 x86-64 保持完全对等。
+- **半补丁保护与安全校验**：旧版单门控补丁过的二进制会被识别为 `partial`，重打补丁时仅补齐缺失门控并**保留原始纯净 `.agybak`**；通过 **RESTORE → `7`** 从 `.agybak` 还原。可使用 `test-agy/test_cli_releases.py` 对官方最新 CLI 全平台发布包进行回归校验。
 
 ### 4. Google Antigravity VS Code 扩展
 
-> ⚠️ **前提条件**：执行 **PATCH → `4`** 之前，请先安装 Antigravity 2.0 并执行 **PATCH → `2`**。
+扩展 `google.google-antigravity` 启动及后台检查更新时会校验并重新下载后端二进制。补丁兼容经典版与 **1.12.0 / 1.13.0+ 压缩混淆版** `extension.js`：
 
-扩展 `google.google-antigravity` 启动时会检查并重新下载后端二进制。补丁对 `extension.js` 做两处修改：
-
-1. **注入防重复下载保护**：在 `outputChannel.appendLine('[INSTALL] Checking Antigravity releases...')` 后检查已有二进制（`targetPathOverride` 或 `~/.gemini/bin`），若已存在则直接返回路径跳过重新下载。
-2. **禁用通道变更强制覆写**：将 `const isChannelChanged = manifestFetched && lastInstalledUrl !== releaseBaseUrl;` 替换为 `const isChannelChanged = false;`。
-3. **联动修补 CLI 二进制**：随后对 `~/.gemini/bin/antigravity`（或 `agy`）应用上述 CLI 补丁。
+1. **注入防覆写保护**：
+   - **1.12.0 / 1.13.0+（压缩版加载器）**：在 `acquire()` 解析目标路径后注入守卫，当目标二进制与其 `.agybak` 备份同时存在时直接返回本地路径，跳过 manifest/sidecar 校验与后台覆写；
+   - **旧版（`< 1.12`）**：在 `Checking Antigravity releases...` 后注入跳过下载逻辑，并将 `isChannelChanged` 置为 `false`。
+2. **联动修补 `~/.gemini/bin` 后端二进制**：自动定位最新的 `~/.gemini/bin/agy`（或 `antigravity`），同步应用 `MANAGER_GATE`（`hasValidAuth=true`）与全套 `CLI_GATE`。
 
 原文件备份为 `extension.js.vscodebak`，修改后需在 VS Code 中执行 **Developer: Reload Window** 生效，可通过 **RESTORE → `8`** 还原。
 
@@ -206,10 +216,8 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 
 | 目标 / 平台 | 检测方式 | 最低版本要求 |
 | --- | --- | --- |
-| **Antigravity 2.0** | 读取 `app.asar` 内 `package.json` 的 `version` | `>= 2.15.0` |
-| **Antigravity IDE (Windows)** | 注册表 `DisplayVersion` | `>= 2.5.5` |
-| **Antigravity IDE (Linux)** | `dpkg-query` / `rpm` / 同目录 `package.json` | `>= 2.5.5` |
-| **Antigravity IDE (macOS)** | `.app/Contents/Resources/app/package.json` | `>= 2.5.5` |
+| **Antigravity 2.0** | 读取 `app.asar` 内 `package.json` 的 `version`（或 `.antigravity-server/bin/<ver>`） | `>= 2.15.0` |
+| **Antigravity IDE（全平台）** | 优先读取目标目录 `product.json` 的 `ideVersion`，回退至 Windows 注册表 / `Info.plist` / `dpkg` / `rpm` | `>= 2.5.5` |
 
 ---
 
@@ -278,6 +286,10 @@ pip install -r requirements.txt
 
 # 运行 Manager 客户端门控单元测试
 python -m unittest test_manager_ineligible -v
+
+# 在仓库根目录运行 IDE、捆绑后端与 CLI 多门控单元测试
+cd ..
+python -m unittest discover -s tests -v
 ```
 
 校验官方最新 `agy` CLI 发布包签名（需联网下载发布包，详见 [test-agy/AGENTS.md](./test-agy/AGENTS.md)）：
@@ -324,11 +336,14 @@ python -m unittest discover -s test-agy -v
 │   └── patcher/
 │       ├── constants.py                       # 版本号、最低版本与常量定义
 │       ├── cli.py                             # 交互式菜单与控制台流程
-│       ├── ide/                               # Antigravity IDE (main.js) 发现与修补
+│       ├── ide/                               # Antigravity IDE (main.js、2.9+ 捆绑后端与直连 CLI 命令)
 │       ├── manager/                           # Antigravity 2.0 (language_server) 发现与双门控修补
 │       ├── agy/                               # Antigravity CLI (agy) 发现与机器码修补
 │       ├── vscode/                            # VS Code 扩展与 ~/.gemini/bin 修补
 │       └── utils/                             # 提权、原子替换、重签名、备份哈希与更新检查
+├── tests/                                     # IDE、捆绑后端、加载器与 CLI 多门控单元测试
+│   ├── test_backend.py
+│   └── test_ide.py
 └── test-agy/
     ├── AGENTS.md                              # CLI 签名验证与逆向维护指南
     └── test_cli_releases.py                   # 官方 CLI 全平台发布包签名回归测试
@@ -340,4 +355,4 @@ python -m unittest discover -s test-agy -v
 
 - 本项目基于 **GPL-3.0** 协议开源，详见 [LICENSE](./LICENSE)。
 - 上游项目源自 [AvenCores/open-antigravity-patcher](https://github.com/AvenCores/open-antigravity-patcher) / [trustybird/AvenCores-open-antigravity-patcher](https://github.com/trustybird/AvenCores-open-antigravity-patcher)。
-- 部分实现参考并整合自 [QNIX-Dev/eligibility-antigravity-patcher](https://github.com/QNIX-Dev/eligibility-antigravity-patcher)（MIT License），均保留原始版权与来源归属。
+- 部分实现参考并整合自 [QNIX-Dev/eligibility-antigravity-patcher](https://github.com/QNIX-Dev/eligibility-antigravity-patcher)（MIT License）、[Tupopika228/AvenCores-open-antigravity-patcher](https://github.com/Tupopika228/AvenCores-open-antigravity-patcher) 与 [Fussion-puff/AvenCores-open-antigravity-patcher](https://github.com/Fussion-puff/AvenCores-open-antigravity-patcher)（GPL-3.0），均保留原始版权与来源归属。

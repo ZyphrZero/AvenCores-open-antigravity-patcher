@@ -106,6 +106,11 @@ def atomic_replace_windows(path, data, meta_source=None, preserve_times=False):
                 shutil.copystat(meta_source, tmp_path)
             except OSError:
                 pass
+        else:
+            try:
+                shutil.copymode(meta_source or path, tmp_path)
+            except OSError:
+                pass
 
         last_err = None
         for attempt in range(3):
@@ -133,6 +138,16 @@ def atomic_replace(path, data, meta_source=None, preserve_times=False):
         atomic_replace_windows(path, data, meta_source=meta_source, preserve_times=preserve_times)
     else:
         atomic_replace_posix(path, data, meta_source=meta_source, preserve_times=preserve_times)
+
+
+def atomic_write_text(path, content, meta_source=None, preserve_times=False):
+    """Atomically write UTF-8 text without translating line endings or truncating in place."""
+    atomic_replace(
+        path,
+        content.encode("utf-8"),
+        meta_source=meta_source,
+        preserve_times=preserve_times,
+    )
 
 
 def validate_patch_params(bdata, patches):

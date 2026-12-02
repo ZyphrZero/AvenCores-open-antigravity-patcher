@@ -4,10 +4,19 @@ import os
 from patcher.utils.admin import is_admin, run_as_admin
 from patcher.utils.console import setup_console
 from patcher.cli import run_cli, confirmed
+from patcher.ide.commands import run_ide_command
 
 
 if __name__ == "__main__":
     setup_console()
+    try:
+        direct_result = run_ide_command(sys.argv[1:])
+    except (OSError, ValueError) as e:
+        print(f"  [!] {e}")
+        sys.exit(1)
+    if direct_result is not None:
+        sys.exit(direct_result)
+
     if os.name == "nt" and os.environ.get("SKIP_ELEVATION") != "1" and not is_admin():
         if run_as_admin():
             sys.exit(0)

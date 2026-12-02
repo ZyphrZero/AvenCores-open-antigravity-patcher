@@ -4,6 +4,7 @@ import sys
 import errno
 import mmap
 import shutil
+import struct
 import contextlib
 import filecmp
 
@@ -37,23 +38,76 @@ BAK_EXT = ".agybak"
 # ----------------------------------------------------------------------- Gate --
 # Байт-сигнатурный патчинг машинного кода Go-бинаря agy/agy.exe.
 # Сигнатуры используют re.S, чтобы '.' захватывала также displacement-байт 0x0a.
+def _find_anchored(data, regex, anchor, offset):
+    """Fast C-level substring pre-filter + O(1) anchored regex verification.
+    Mathematically equivalent to [m.start() + offset for m in regex.finditer(data)]
+    whenever `anchor` sits at fixed `offset` from match start, avoiding slow
+    byte-by-byte regex backtracking on 250+ MB binaries when patterns start with wildcards.
+    """
+    offsets = []
+    start = 0
+    while True:
+        idx = data.find(anchor, start)
+        if idx < 0:
+            break
+        cand = idx - offset
+        if cand >= 0:
+            m = regex.match(data, cand)
+            if m is not None:
+                offsets.append(idx)
+                start = m.end() + offset
+                continue
+        start = idx + 1
+    return offsets
+
+
+def _detect_binary_arch(data):
+    """Return 'x64', 'arm64', or None from PE / ELF / Mach-O 64 headers."""
+    if len(data) < 64:
+        return None
+    try:
+        if data[:2] == b"MZ":
+            pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+            if 0 <= pe_off <= len(data) - 6 and data[pe_off:pe_off + 4] == b"PE\x00\x00":
+                mach = struct.unpack_from("<H", data, pe_off + 4)[0]
+                return "x64" if mach == 0x8664 else "arm64" if mach == 0xAA64 else None
+        if data[:4] == b"\x7fELF":
+            mach = struct.unpack_from("<H", data, 0x12)[0]
+            return "x64" if mach == 62 else "arm64" if mach == 183 else None
+        magic = struct.unpack_from("<I", data, 0)[0]
+        if magic == 0xFEEDFACF:
+            cputype = struct.unpack_from("<I", data, 4)[0]
+            return "x64" if cputype == 0x01000007 else "arm64" if cputype == 0x0100000C else None
+    except Exception:
+        return None
+    return None
+
+
 class Gate:
-    def __init__(self, sig, patched, fix, offset=0, desc=""):
+    def __init__(self, sig, patched, fix, offset=0, desc="", sig_anchor=None, arch=None):
         self.sig = re.compile(sig, re.S)
         self.patched = re.compile(patched, re.S)
         self.fix = fix
         self.offset = offset
         self.desc = desc
+        self.sig_anchor = sig_anchor
+        self.arch = arch
 
     def find(self, data):
         """('patched'|'unpatched', [file offsets to write at]).
         LookupError, если сигнатура отсутствует (неизвестный билд).
         Несколько unpatched-вхождений допустимы — патчим все (Go может
         компилировать одну функцию в нескольких экземплярах)."""
-        patched_offsets = [m.start() + self.offset for m in self.patched.finditer(data)]
-        if patched_offsets:
-            return ("patched", patched_offsets)
-        unpatched_offsets = [m.start() + self.offset for m in self.sig.finditer(data)]
+        if self.sig_anchor is not None:
+            patched_offsets = _find_anchored(data, self.patched, self.fix, self.offset)
+            if patched_offsets:
+                return ("patched", patched_offsets)
+            unpatched_offsets = _find_anchored(data, self.sig, self.sig_anchor, self.offset)
+        else:
+            patched_offsets = [m.start() + self.offset for m in self.patched.finditer(data)]
+            if patched_offsets:
+                return ("patched", patched_offsets)
+            unpatched_offsets = [m.start() + self.offset for m in self.sig.finditer(data)]
         if not unpatched_offsets:
             raise LookupError("gate signature not found (unsupported version?)")
         return ("unpatched", unpatched_offsets)
@@ -86,9 +140,12 @@ class MultiGate:
     def resolve_all(self, data):
         """All matching sub-gates as [(kind, [write-offsets], concrete-gate)].
         LookupError, если ни одна сигнатура не подошла (неизвестный билд)."""
+        detected_arch = _detect_binary_arch(data)
         matches = []
         err = None
         for g in self.gates:
+            if detected_arch and getattr(g, "arch", None) and g.arch != detected_arch:
+                continue
             try:
                 matches.append(g.resolve(data))
             except LookupError as e:
@@ -110,8 +167,41 @@ CLI_GATE_X64 = Gate(
     rb"\x48\x85\xc0\x0f\x84....\x48\x85\xc0\x90\x0f\x85....",
     b"\x48\x85\xc0\x90",
     offset=9,
-    desc="eligibility screen off (x64)",
+    desc="eligibility screen off (x64, rax)",
+    sig_anchor=b"\x80\x78\x08\x00",
+    arch="x64",
 )
+# x64 (CLI 1.5.x+, инлайн-проверка в handleAuthResult.func1 — аналог arm64 w2):
+#   test rcx,rcx ; je eligible ; cmp byte[rcx+8],0 ; jne eligible ; mov rax,rcx
+# В 1.5.x вызывающий handleAuthResult.func1 держит *AuthResult в rcx и проверяет
+# byte[rcx+8] перед вызовом IneligibilityFromResult; повтор test rcx,rcx сохраняет
+# ZF=0, заставляя jne сразу переходить в ветку eligible.
+CLI_GATE_X64_RCX = Gate(
+    rb"\x48\x85\xc9\x0f\x84....\x80\x79\x08\x00\x0f\x85....\x48\x89\xc8",
+    rb"\x48\x85\xc9\x0f\x84....\x48\x85\xc9\x90\x0f\x85....\x48\x89\xc8",
+    b"\x48\x85\xc9\x90",
+    offset=9,
+    desc="eligibility screen off (x64, rcx)",
+    sig_anchor=b"\x80\x79\x08\x00",
+    arch="x64",
+)
+# x64 (CLI 1.5.x+): вход (*AuthStatus).EligibilityError -> return nil (RAX=0, RBX=0):
+#   xor eax,eax ; xor ebx,ebx ; ret
+# Покрывает все локальные точки ожидания/UI (waitForEligibility, userInputLoop,
+# initAuth.func1, printmode.waitForEligibility, classifyModels). Сигнатура даёт
+# ровно одно совпадение в linux (glibc/musl), macOS и Windows x64 1.5.21/1.5.22+.
+CLI_GATE_ELIG_ERR_X64 = Gate(
+    rb"\x49\x3b\x66\x10\x0f\x86....\x55\x48\x89\xe5\x48\x83\xec\x68"
+    rb"\x48\x85\xc0\x0f\x84....\x48\x8b\x48\x30\x90?\x48\x85\xc9\x0f\x84....",
+    rb"\x31\xc0\x31\xdb\xc3\x86....\x55\x48\x89\xe5\x48\x83\xec\x68"
+    rb"\x48\x85\xc0\x0f\x84....\x48\x8b\x48\x30\x90?\x48\x85\xc9\x0f\x84....",
+    b"\x31\xc0\x31\xdb\xc3",
+    offset=0,
+    desc="eligibility error nil (x64)",
+    sig_anchor=b"\x49\x3b\x66\x10\x0f\x86",
+    arch="x64",
+)
+CLI_GATE_ELIG_ERR_X64_1521 = CLI_GATE_ELIG_ERR_X64
 # arm64:
 #   cbnz x1,error ; cbz x0,eligible ; ldrb w1,[x0,#8] ; tbnz w1,#0,eligible
 #   bl failure_builder + spills.
@@ -129,6 +219,8 @@ CLI_GATE_ARM64 = Gate(
     b"\x21\x00\x80\x52",
     offset=8,
     desc="eligibility screen off (arm64)",
+    sig_anchor=b"\x01\x20\x40\x39",
+    arch="arm64",
 )
 # arm64 (CLI 1.2.7+): проверка перекомпилирована — внешний cbnz исчез,
 # флаг читается в w4, а за tbnz идёт ldp вместо bl+spills:
@@ -146,6 +238,8 @@ CLI_GATE_ARM64_W4 = Gate(
     b"\x24\x00\x80\x52",
     offset=4,
     desc="eligibility screen off (arm64, w4)",
+    sig_anchor=b"\x04\x20\x40\x39",
+    arch="arm64",
 )
 # arm64 (CLI 1.2.7+, инлайн-проверка в функции экрана) — главный гейт экрана,
 # без него экран "Eligibility check failed:" выживает даже с пропатченным w4:
@@ -161,13 +255,64 @@ CLI_GATE_ARM64_W2 = Gate(
     b"\x22\x00\x80\x52",
     offset=8,
     desc="eligibility screen off (arm64, w2)",
+    sig_anchor=b"\x02\x20\x40\x39",
+    arch="arm64",
+)
+# arm64 (CLI 1.5.22+): хелпер IneligibilityFromResult перекомпилирован с w4 на w8:
+#   cbz x0,eligible ; ldrb w8,[x0,#8] ; tbnz w8,#0,eligible ; ldp x8,x9,[x0,#0x48]
+CLI_GATE_ARM64_W8 = Gate(
+    rb"[\x00\x20\x40\x60\x80\xa0\xc0\xe0]..\xb4\x08\x20\x40\x39"
+    rb"[\x08\x28\x48\x68\x88\xa8\xc8\xe8].[\x00-\x07]\x37\x08\xa4\x44\xa9",
+    rb"[\x00\x20\x40\x60\x80\xa0\xc0\xe0]..\xb4\x28\x00\x80\x52"
+    rb"[\x08\x28\x48\x68\x88\xa8\xc8\xe8].[\x00-\x07]\x37\x08\xa4\x44\xa9",
+    b"\x28\x00\x80\x52",
+    offset=4,
+    desc="eligibility screen off (arm64, w8)",
+    sig_anchor=b"\x08\x20\x40\x39",
+    arch="arm64",
+)
+# arm64 (CLI 1.5.x+): вход (*AuthStatus).EligibilityError -> return nil (X0=0, X1=0):
+#   mov x0, xzr ; mov x1, xzr ; ret
+# Ровно одно совпадение в linux (glibc/musl), macOS и Windows arm64 1.5.22+.
+CLI_GATE_ELIG_ERR_ARM64 = Gate(
+    rb"\x90\x0b\x40\xf9\xff\x63\x30\xeb...\x54"
+    rb"\xfe\x0f\x18\xf8\xfd\x83\x1f\xf8\xfd\x23\x00\xd1"
+    rb"...\xb4\x02\x0c\x43\xa9...\xb4",
+    rb"\xe0\x03\x1f\xaa\xe1\x03\x1f\xaa\xc0\x03\x5f\xd6"
+    rb"\xfe\x0f\x18\xf8\xfd\x83\x1f\xf8\xfd\x23\x00\xd1"
+    rb"...\xb4\x02\x0c\x43\xa9...\xb4",
+    b"\xe0\x03\x1f\xaa\xe1\x03\x1f\xaa\xc0\x03\x5f\xd6",
+    offset=0,
+    desc="eligibility error nil (arm64)",
+    sig_anchor=b"\x90\x0b\x40\xf9\xff\x63\x30\xeb",
+    arch="arm64",
+)
+
+CLI_GATE_X64_ALL = MultiGate(
+    CLI_GATE_X64,
+    CLI_GATE_X64_RCX,
+    CLI_GATE_ELIG_ERR_X64,
+    desc="eligibility screen off (x64)",
+)
+
+CLI_GATE_ARM64_ALL = MultiGate(
+    CLI_GATE_ARM64,
+    CLI_GATE_ARM64_W2,
+    CLI_GATE_ARM64_W4,
+    CLI_GATE_ARM64_W8,
+    CLI_GATE_ELIG_ERR_ARM64,
+    desc="eligibility screen off (arm64)",
 )
 
 CLI_GATE = MultiGate(
     CLI_GATE_X64,
+    CLI_GATE_X64_RCX,
+    CLI_GATE_ELIG_ERR_X64,
     CLI_GATE_ARM64,
     CLI_GATE_ARM64_W2,
     CLI_GATE_ARM64_W4,
+    CLI_GATE_ARM64_W8,
+    CLI_GATE_ELIG_ERR_ARM64,
     desc="eligibility screen off",
 )
 
@@ -227,8 +372,8 @@ def is_locked(path):
 
 
 def get_status(path):
-    """('patched'|'unpatched'|'unknown', None) — без исключений наружу.
-    'patched' только если ВСЕ гейты применены."""
+    """('patched'|'partial'|'unpatched'|'unknown', None) — без исключений наружу.
+    'patched' только если ВСЕ найденные гейты применены."""
     if not path or not os.path.isfile(path):
         return ("unknown", None)
     try:
@@ -244,7 +389,7 @@ def get_status(path):
                 return ("patched", None)
             if all(s == "unpatched" for s in states):
                 return ("unpatched", None)
-            return ("unpatched", None)  # частично применён — считаем unpatched
+            return ("partial", None)
     except OSError:
         return ("unknown", None)
 
@@ -254,15 +399,17 @@ def is_already_patched(path):
     return get_status(path)[0] == "patched"
 
 
-def _make_backup(path):
+def _make_backup(path, refresh_allowed=True):
     """Снимок чистого файла как <path>.agybak.
-    Вызывается только когда файл unpatched — живые байты это pristine-оригинал.
-    Бэкап, не совпадающий с файлом, устарел (приложение автообновилось) —
-    обновляем его, а не храним."""
+    Если файл частично пропатчен (refresh_allowed=False), существующий чистый
+    бэкап сохраняется без перезаписи."""
     bak = path + BAK_EXT
     if os.path.exists(bak):
         if filecmp.cmp(path, bak, shallow=False):
             return  # бэкап уже соответствует этому билду
+        if not refresh_allowed:
+            warn(f"Backup already exists and differs from current binary; preserving {os.path.basename(bak)}")
+            return
         info(f"Backup is stale (app updated) — refreshing {os.path.basename(path)}{BAK_EXT}")
     else:
         info(f"Creating backup -> {os.path.basename(path)}{BAK_EXT}")
@@ -338,6 +485,8 @@ def do_patch_agy(path):
 
         # Сканируем в mmap, закрываем ДО записи (zero-copy scan)
         patches = []
+        any_patched = False
+        force_repatch = False
         try:
             with _mapped(path) as d:
                 all_patched = True
@@ -349,6 +498,8 @@ def do_patch_agy(path):
                         handle_patch_failure()
                         return
                     for kind, offsets, g in matches:
+                        if kind == "patched":
+                            any_patched = True
                         if kind == "unpatched":
                             all_patched = False
                             for off in offsets:
@@ -357,12 +508,14 @@ def do_patch_agy(path):
                     hint("agy already patched (all gates).")
                     if not confirm_with_captcha("Apply patch anyway?"):
                         return
-                    # re-patch: перезаписываем все гейты
+                    force_repatch = True
                     patches = []
                     for gate_obj, _ in ALL_GATES:
                         for _kind, offsets, g in gate_obj.resolve_all(d):
                             for off in offsets:
                                 patches.append((off, g))
+                elif any_patched:
+                    hint("Partially patched — applying missing CLI gate(s).")
         except OSError as e:
             err(f"Read error: {e}")
             return
@@ -371,7 +524,7 @@ def do_patch_agy(path):
             return
 
         try:
-            _make_backup(path)
+            _make_backup(path, refresh_allowed=not any_patched)
         except (PermissionError, OSError) as e:
             err(f"Backup error: {e}")
             if sys.platform == "darwin":
@@ -384,7 +537,19 @@ def do_patch_agy(path):
             return
 
         try:
-            with open(path, "rb") as f:
+            source_path = path
+            bak = path + BAK_EXT
+            if force_repatch and os.path.isfile(bak) and file_size(bak) == file_size(path):
+                if get_status(bak)[0] == "unpatched":
+                    source_path = bak
+                    patches = []
+                    with _mapped(source_path) as bd:
+                        for gate_obj, _ in ALL_GATES:
+                            for _kind, offsets, g in gate_obj.resolve_all(bd):
+                                for off in offsets:
+                                    patches.append((off, g))
+
+            with open(source_path, "rb") as f:
                 bdata = bytearray(f.read())
 
             bdata = apply_patches_to_data(bdata, patches)
@@ -466,7 +631,7 @@ def do_restore_agy(path):
         return
 
     status, _ = get_status(path)
-    if status != "patched":
+    if status not in ("patched", "partial"):
         warn("agy is not patched — skipping restore (backup may be a different build).")
         if not confirmed("Restore from backup anyway?"):
             hint("Restore cancelled.")
