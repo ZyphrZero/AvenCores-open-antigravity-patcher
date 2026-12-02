@@ -47,7 +47,7 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity APP
 - **Antigravity CLI (`agy`) multi-gate patch**: Removes "Eligibility Check" gates at the machine-code level via `MultiGate` across x86-64 and ARM64 (**verified through CLI 1.5.22** on Linux glibc/musl, macOS, and Windows), covering `IneligibilityFromResult` (`rax` / `w4` / `w8`), inline `handleAuthResult.func1` (`rcx` / `w2`), and `(*AuthStatus).EligibilityError`.
 - **VS Code extension patch (1.12 / 1.13+ minified support)**: Supports both legacy and **minified 1.12.0 / 1.13.0+** `extension.js` installers while patching both `hasValidAuth` and CLI gates in `~/.gemini/bin/agy` (`antigravity`).
 - **Safe & reversible**: Creates backups (`.bak` / `.agybak` / `.vscodebak`) before modifying files; uses atomic replacement (`tempfile.mkstemp` + `fsync` + `os.replace`) on Linux/macOS (preserves permissions/ownership, refuses symlinks, does not fail on running binaries); automatically ad-hoc re-signs patched binaries/bundles and removes quarantine flags on macOS.
-- **Cross-platform elevation & update checks**: Automatic UAC prompt on Windows, `sudo` relaunch prompt on Linux/macOS, and built-in GitHub release update checks.
+- **Cross-platform elevation, bilingual UI & update checks**: Built-in **English / Simplified Chinese (`简体中文`)** live UI switching (auto-detects OS locale on first run, toggles anytime via menu `13` / `L` with persistent user settings, or via `--lang en` / `--lang zh`); automatic UAC prompt on Windows, `sudo` relaunch prompt on Linux/macOS, and GitHub release update checks.
 
 ---
 
@@ -76,6 +76,7 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity APP
 | `10` | Open GitHub repository | Open the project repository in your browser |
 | `11` | Select custom path | Manually specify the target path (IDE / APP / CLI / VS Code extension) |
 | `12` | About program | Display version and project info |
+| `13` / `L` | Language / 语言切换 | Switch UI between **English** and **Simplified Chinese (`简体中文`)** (saved persistently) |
 | **`0`** | **Exit** | Quit the patcher |
 
 ### Running from Command Line
@@ -109,6 +110,10 @@ python3 main.py /usr/local/bin/agy
 python main.py --check-ide
 python main.py --patch-ide "C:\Users\<username>\AppData\Local\Programs\Antigravity IDE"
 python main.py --restore-ide "C:\Users\<username>\AppData\Local\Programs\Antigravity IDE"
+
+# Explicitly select UI language (English / Simplified Chinese)
+python main.py --lang en
+python main.py --lang zh
 ```
 
 > If a `main.js` file exists in the current working directory, the patcher will pick it up first. Avoid launching `python main.py` from a directory containing an unrelated `main.js`.
@@ -336,14 +341,16 @@ From `source/` with your virtual environment activated (commands also listed in 
 │   ├── test_manager_ineligible.py              # Antigravity APP 2.35.1+ client-gate unit tests
 │   └── patcher/
 │       ├── constants.py                        # Version constants & registry keys
+│       ├── i18n.py                             # English / Simplified Chinese i18n & settings persistence
 │       ├── cli.py                              # Interactive CLI menu & user prompts
 │       ├── ide/                                # Antigravity IDE (main.js, 2.9+ bundled backend & direct CLI flags)
 │       ├── manager/                            # Antigravity APP (language_server) discovery & dual-gate patcher
 │       ├── agy/                                # Antigravity CLI (agy) discovery & machine-code patcher
 │       ├── vscode/                             # VS Code extension & ~/.gemini/bin patcher
 │       └── utils/                              # Elevation, atomic replace, macOS signing, hashing & updater
-├── tests/                                      # IDE, bundled backend, loader & CLI multi-gate unit tests
+├── tests/                                      # IDE, bundled backend, loader, i18n & CLI multi-gate unit tests
 │   ├── test_backend.py
+│   ├── test_i18n.py
 │   └── test_ide.py
 └── test-agy/
     ├── AGENTS.md                               # CLI signature verification & reverse-engineering guide

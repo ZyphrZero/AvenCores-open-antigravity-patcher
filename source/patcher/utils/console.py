@@ -2,11 +2,13 @@ import os
 import sys
 import ctypes
 import re
+import unicodedata
 from patcher.constants import (
     VERSION, GITHUB_REPO, GITHUB_REPO_URL,
     COLOR_RESET, COLOR_CYAN, COLOR_GREEN, COLOR_YELLOW, COLOR_RED,
     COLOR_BOLD, COLOR_DIM, COLOR_GRAY, COLOR_WHITE, COLOR_UNDERLINE,
 )
+from patcher.i18n import t
 
 USE_COLOR = False
 
@@ -72,15 +74,31 @@ BANNER_INNER_WIDTH = 56
 MENU_WIDTH = BANNER_INNER_WIDTH + 2
 
 
-def _visible_len(text):
-    """Return visible text length without ANSI escape codes (color/link)."""
+_ANSI_OSC8_RE = re.compile(r"\x1b\]8;;.*?(?:\x1b\\|\x07)")
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
+
+
+def _strip_ansi(text):
     if "\x1b" not in text:
-        return len(text)
-    clean = re.sub(r'\x1b\]8;;.*?(?:\x1b\\|\x07)', '', text)
-    clean = re.sub(r'\x1b\[[0-9;]*[a-zA-Z]', '', clean)
-    return len(clean)
+        return text
+    clean = _ANSI_OSC8_RE.sub("", text)
+    return _ANSI_CSI_RE.sub("", clean)
 
 
+def _char_width(ch):
+    if unicodedata.combining(ch):
+        return 0
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    return 1
+
+
+def _visible_len(text):
+    """Return terminal display column width without ANSI escape codes (handles CJK wide chars)."""
+    clean = _strip_ansi(text)
+    if clean.isascii():
+        return len(clean)
+    return sum(_char_width(ch) for ch in clean)
 
 
 # Shared frame helpers for the banner and operation summary panels.
@@ -96,13 +114,24 @@ def _frame_row(left, right="", accent=COLOR_CYAN):
     if fill < 1:
         fill = 1
     body = left_str + (" " * fill) + right + " "
-    # Correct to exact visible width in case ANSI escapes skew the padding.
+    # Correct to exact visible width in case ANSI escapes or wide chars skew the padding.
     vis = _visible_len(body)
     if vis < BANNER_INNER_WIDTH:
         body = left_str + (" " * (fill + BANNER_INNER_WIDTH - vis)) + right + " "
     elif vis > BANNER_INNER_WIDTH:
-        while _visible_len(body) > BANNER_INNER_WIDTH:
-            body = body[:-1]
+        plain = _strip_ansi(left_str + (" " if right else "") + right)
+        out = []
+        cur = 0
+        limit = BANNER_INNER_WIDTH - 2
+        for ch in plain:
+            cw = _char_width(ch)
+            if cur + cw > limit:
+                break
+            out.append(ch)
+            cur += cw
+        trimmed = "".join(out) + "…"
+        cur += 1
+        body = trimmed + (" " * max(1, BANNER_INNER_WIDTH - cur))
     return color("║", accent, COLOR_BOLD) + body + color("║", accent, COLOR_BOLD)
 
 
@@ -110,12 +139,14 @@ def print_banner():
     title_left = color("Open AG Patcher", COLOR_BOLD)
     title_right = color(f"v{VERSION}", COLOR_GREEN, COLOR_BOLD)
     repo_line = color("GitHub  ", COLOR_YELLOW) + link(GITHUB_REPO_URL, GITHUB_REPO, COLOR_DIM, COLOR_UNDERLINE)
+    subtitle = t("Client-side gate patcher for Antigravity", "面向 Antigravity 全端产品的本地门控补丁工具")
+    tagline = t("Clean • Reversible • No telemetry", "纯净无痕 • 一键还原 • 零遥测")
 
     print()
     print(f"  {_frame_border('╔', '═', '╗')}")
     print(f"  {_frame_row(title_left, title_right)}")
-    print(f"  {_frame_row(color('Client-side gate patcher for Antigravity', COLOR_CYAN))}")
-    print(f"  {_frame_row(color('Clean • Reversible • No telemetry', COLOR_GREEN))}")
+    print(f"  {_frame_row(color(subtitle, COLOR_CYAN))}")
+    print(f"  {_frame_row(color(tagline, COLOR_GREEN))}")
     print(f"  {_frame_border('╟', '─', '╢')}")
     print(f"  {_frame_row(repo_line)}")
     print(f"  {_frame_border('╚', '═', '╝')}")
@@ -212,7 +243,7 @@ def print_menu_section(title):
     menu dividers and the banner frame.
     """
     label = f" {title} "
-    visible = len(label)
+    visible = _visible_len(label)
     dashes = "─" * max(1, MENU_WIDTH - visible - 1)  # -1 for the leading dash
     line = color("─", COLOR_GRAY) + color(label, COLOR_CYAN, COLOR_BOLD) + color(dashes, COLOR_GRAY)
     print(f"  {line}")

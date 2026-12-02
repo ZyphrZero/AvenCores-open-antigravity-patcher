@@ -11,6 +11,7 @@ from packaging.version import Version
 from enum import Enum
 
 from patcher.constants import COLOR_CYAN, MIN_ANTIGRAVITY_VERSION
+from patcher.i18n import t
 from patcher.utils.console import (
     color,
     info,
@@ -495,11 +496,17 @@ def _make_backup(path, refresh_allowed=False):
         if filecmp.cmp(path, bak, shallow=False):
             return
         if not refresh_allowed:
-            warn(f"Backup already exists and differs from current binary; preserving {os.path.basename(bak)}")
+            warn(t(
+                f"Backup already exists and differs from current binary; preserving {os.path.basename(bak)}",
+                f"备份文件已存在且与当前二进制不同，保留纯净备份 {os.path.basename(bak)}",
+            ))
             return
-        info(f"Backup is stale (app updated) — refreshing {os.path.basename(path)}{BAK_EXT}")
+        info(t(
+            f"Backup is stale (app updated) — refreshing {os.path.basename(path)}{BAK_EXT}",
+            f"检测到应用已更新，正在刷新备份 -> {os.path.basename(path)}{BAK_EXT}",
+        ))
     else:
-        info(f"Creating backup -> {os.path.basename(path)}{BAK_EXT}")
+        info(t(f"Creating backup -> {os.path.basename(path)}{BAK_EXT}", f"正在创建备份 -> {os.path.basename(path)}{BAK_EXT}"))
     if sys.platform == "darwin":
         ensure_macos_writable(path)
     try:
@@ -511,13 +518,13 @@ def _make_backup(path, refresh_allowed=False):
             and e.errno in (errno.EPERM, errno.EACCES)
         )
         if need_retry:
-            warn("Backup blocked by macOS flags, retrying after removing flags...")
+            warn(t("Backup blocked by macOS flags, retrying after removing flags...", "macOS 标志阻止创建备份，清除标志后重试..."))
             ensure_macos_writable(path)
             shutil.copy2(path, bak)
         else:
             raise
     fix_posix_permissions(bak)
-    ok(f"Backup: {os.path.basename(bak)} ({format_bytes(file_size(bak))})")
+    ok(t(f"Backup: {os.path.basename(bak)} ({format_bytes(file_size(bak))})", f"已创建备份: {os.path.basename(bak)} ({format_bytes(file_size(bak))})"))
 
 
 def do_patch_manager(path):
@@ -530,23 +537,23 @@ def do_patch_manager(path):
         return
 
     hash_before = file_hash(path)
-    info(f"Target: {color(path, COLOR_CYAN)}")
-    hint(f"Size: {color(format_bytes(file_size(path)), COLOR_CYAN)}")
+    info(t(f"Target: {color(path, COLOR_CYAN)}", f"目标路径: {color(path, COLOR_CYAN)}"))
+    hint(t(f"Size: {color(format_bytes(file_size(path)), COLOR_CYAN)}", f"文件大小: {color(format_bytes(file_size(path)), COLOR_CYAN)}"))
 
     ver_status, ver_str = check_manager_version(path)
     if ver_status == VersionStatus.TOO_OLD:
-        err(f"Unsupported version: {ver_str}")
-        err(f"Minimum required: {MIN_ANTIGRAVITY_VERSION}")
-        hint("Please update Antigravity APP and try again.")
-        if not confirmed("Proceed anyway?"):
+        err(t(f"Unsupported version: {ver_str}", f"不支持的版本: {ver_str}"))
+        err(t(f"Minimum required: {MIN_ANTIGRAVITY_VERSION}", f"最低支持版本: {MIN_ANTIGRAVITY_VERSION}"))
+        hint(t("Please update Antigravity APP and try again.", "请升级 Antigravity APP 后重试。"))
+        if not confirmed(t("Proceed anyway?", "是否仍然强制继续？")):
             return
     elif ver_status == VersionStatus.NOT_FOUND:
-        warn("Could not detect Antigravity APP version (app.asar or versioned path not found).")
-        if not confirmed("Proceed without version check?"):
+        warn(t("Could not detect Antigravity APP version (app.asar or versioned path not found).", "无法检测 Antigravity APP 版本号（未找到 app.asar 或版本目录）。"))
+        if not confirmed(t("Proceed without version check?", "是否跳过版本检查继续执行？")):
             return
     elif ver_status == VersionStatus.PARSE_ERROR:
-        warn(f"Could not parse version string: {ver_str}")
-        if not confirmed("Proceed anyway?"):
+        warn(t(f"Could not parse version string: {ver_str}", f"无法解析版本号字符串: {ver_str}"))
+        if not confirmed(t("Proceed anyway?", "是否仍然继续？")):
             return
     print()
 
@@ -559,13 +566,13 @@ def do_patch_manager(path):
     for attempt in range(2):
         if is_locked(path):
             if attempt == 0:
-                warn("Binary is locked (Antigravity APP is running).")
-                if confirmed("Would you like to automatically close running Antigravity APP processes and retry?"):
+                warn(t("Binary is locked (Antigravity APP is running).", "二进制文件被占用（Antigravity APP 正在运行）。"))
+                if confirmed(t("Would you like to automatically close running Antigravity APP processes and retry?", "是否自动关闭正在运行的 Antigravity APP 相关进程并重试？")):
                     terminate_processes(["Antigravity", "Antigravity IDE", "antigravity", "antigravity-ide", "language_server"])
                     import time
                     time.sleep(1.5)
                     continue
-            err("File is locked — close the app first.")
+            err(t("File is locked — close the app first.", "文件仍被占用 — 请先完全关闭客户端。"))
             return
 
         matched_gate = None
@@ -582,28 +589,28 @@ def do_patch_manager(path):
                 client_state = _client_gate_state(d, protected)
                 combined = _combine_manager_status(kind, client_state)
                 if combined == "patched":
-                    hint("Antigravity APP already patched (auth + client gate).")
-                    if not confirm_with_captcha("Apply patch anyway?"):
+                    hint(t("Antigravity APP already patched (auth + client gate).", "Antigravity APP 已打补丁（认证 + 客户端双门控）。"))
+                    if not confirm_with_captcha(t("Apply patch anyway?", "是否仍然重新应用补丁？")):
                         return
                     force_repatch = True
                 elif combined == "partial":
-                    hint("Partially patched — applying the missing gate.")
+                    hint(t("Partially patched — applying the missing gate.", "检测到半补丁状态 — 正在补齐缺失的门控。"))
         except OSError as e:
-            err(f"Read error: {e}")
+            err(t(f"Read error: {e}", f"读取文件失败: {e}"))
             return
 
         refresh_backup = (combined == "unpatched")
         try:
             _make_backup(path, refresh_allowed=refresh_backup)
         except (PermissionError, OSError) as e:
-            err(f"Backup error: {e}")
+            err(t(f"Backup error: {e}", f"创建备份失败: {e}"))
             if sys.platform == "darwin":
-                hint("macOS blocked writing inside Antigravity.app (Errno 1 Operation not permitted).")
-                hint("Close Antigravity APP, then re-run the patcher with sudo:")
+                hint(t("macOS blocked writing inside Antigravity.app (Errno 1 Operation not permitted).", "macOS 阻止了在 Antigravity.app 内写入文件 (Errno 1 Operation not permitted)。"))
+                hint(t("Close Antigravity APP, then re-run the patcher with sudo:", "请先关闭 Antigravity APP，再使用 sudo 重新运行补丁工具："))
                 hint("  sudo python main.py   (or sudo ./Open_AG_Patcher)")
-                hint("If it still fails: ls -lO shows 'uchg' flag -> patcher already tried 'chflags nouchg'.")
+                hint(t("If it still fails: ls -lO shows 'uchg' flag -> patcher already tried 'chflags nouchg'.", "若仍失败：可在系统设置中为终端授予「完全磁盘访问权限」。"))
             else:
-                hint("No write access — re-run as admin/root and close Antigravity APP first.")
+                hint(t("No write access — re-run as admin/root and close Antigravity APP first.", "无写入权限 — 请先关闭 Antigravity APP 并以管理员/root 身份重新运行。"))
             handle_patch_failure()
             return
 
@@ -646,34 +653,34 @@ def do_patch_manager(path):
         except PermissionError as e:
             if attempt == 0:
                 if sys.platform == "darwin":
-                    warn(f"Write blocked by macOS (flags/owner): {e}")
+                    warn(t(f"Write blocked by macOS (flags/owner): {e}", f"macOS 阻止写入（锁定标志/属主）: {e}"))
                     ensure_macos_writable(path)
                     import time
                     time.sleep(0.5)
                     continue
-                warn(f"Permission denied (file locked): {e}")
-                if confirmed("Would you like to automatically close running processes and retry?"):
+                warn(t(f"Permission denied (file locked): {e}", f"权限被拒绝（文件被占用）: {e}"))
+                if confirmed(t("Would you like to automatically close running processes and retry?", "是否自动关闭正在运行的相关进程并重试？")):
                     terminate_processes(["Antigravity", "Antigravity IDE", "antigravity", "antigravity-ide", "language_server"])
                     import time
                     time.sleep(1.5)
                     continue
-            err(f"Write error (Permission denied): {e}")
+            err(t(f"Write error (Permission denied): {e}", f"写入失败（权限不足）: {e}"))
             if sys.platform == "darwin":
-                hint("Close Antigravity APP and re-run with sudo: sudo python main.py")
+                hint(t("Close Antigravity APP and re-run with sudo: sudo python main.py", "请先关闭 Antigravity APP 并使用 sudo 重试: sudo python main.py"))
             handle_patch_failure()
             return
         except OSError as e:
             if e.errno in (errno.EPERM, errno.EACCES) and attempt == 0 and sys.platform == "darwin":
-                warn(f"Write blocked by macOS (flags/owner): {e}")
+                warn(t(f"Write blocked by macOS (flags/owner): {e}", f"macOS 阻止写入（锁定标志/属主）: {e}"))
                 ensure_macos_writable(path)
                 import time
                 time.sleep(0.5)
                 continue
-            err(f"Write error: {e}")
+            err(t(f"Write error: {e}", f"写入失败: {e}"))
             handle_patch_failure()
             return
         except Exception as e:
-            err(f"Write error: {e}")
+            err(t(f"Write error: {e}", f"写入失败: {e}"))
             handle_patch_failure()
             return
 
@@ -685,87 +692,89 @@ def do_patch_manager(path):
     resign_macos_bundle(path)
     resign_macos_binary(path)
     print()
-    gate1_note = matched_gate.desc if auth_gate_applied_now else f"{matched_gate.desc} (already patched)"
-    step("Patch manager auth gate", True, gate1_note)
+    already_suffix = t("already patched", "已打补丁")
+    gate1_note = matched_gate.desc if auth_gate_applied_now else f"{matched_gate.desc} ({already_suffix})"
+    step(t("Patch manager auth gate", "修补服务端认证门控"), True, gate1_note)
     if client_gate_replaced:
         step(
-            "Patch manager client gate",
+            t("Patch manager client gate", "修补客户端资格门控"),
             True,
-            f"{MANAGER_CLIENT_GATE_DESC} ({client_gate_replaced} occurrences)",
+            t(f"{MANAGER_CLIENT_GATE_DESC} ({client_gate_replaced} occurrences)", f"{MANAGER_CLIENT_GATE_DESC}（共替换 {client_gate_replaced} 处）"),
         )
     elif client_state == "patched":
-        step("Patch manager client gate", True, f"{MANAGER_CLIENT_GATE_DESC} (already patched)")
+        step(t("Patch manager client gate", "修补客户端资格门控"), True, f"{MANAGER_CLIENT_GATE_DESC} ({already_suffix})")
     print()
+    kept_suffix = "" if auth_gate_applied_now else t(" (kept)", " (保持)")
     panel_rows = [
-        ("Target", os.path.basename(path)),
-        ("Auth gate", f"{matched_gate.desc} @ 0x{off:x}" + ("" if auth_gate_applied_now else " (kept)")),
+        (t("Target", "目标文件"), os.path.basename(path)),
+        (t("Auth gate", "认证门控"), f"{matched_gate.desc} @ 0x{off:x}" + kept_suffix),
     ]
     if client_gate_replaced:
         panel_rows.append(
-            ("Client gate", f"{MANAGER_CLIENT_GATE_DESC} ({client_gate_replaced})")
+            (t("Client gate", "客户端门控"), f"{MANAGER_CLIENT_GATE_DESC} ({client_gate_replaced})")
         )
     elif client_state == "patched":
-        panel_rows.append(("Client gate", f"{MANAGER_CLIENT_GATE_DESC} (already patched)"))
+        panel_rows.append((t("Client gate", "客户端门控"), f"{MANAGER_CLIENT_GATE_DESC} ({already_suffix})"))
     if hash_before and hash_after:
-        panel_rows.append(("Before", f"{hash_before[:8]}...{hash_before[56:]}"))
-        panel_rows.append(("After", f"{hash_after[:8]}...{hash_after[56:]}"))
-    print_panel("PATCH COMPLETE", panel_rows)
-    hint("Restart Antigravity APP for the changes to take effect.")
+        panel_rows.append((t("Before", "修补前哈希"), f"{hash_before[:8]}...{hash_before[56:]}"))
+        panel_rows.append((t("After", "修补后哈希"), f"{hash_after[:8]}...{hash_after[56:]}"))
+    print_panel(t("PATCH COMPLETE", "补丁修补完成"), panel_rows)
+    hint(t("Restart Antigravity APP for the changes to take effect.", "请重启 Antigravity APP 使修改生效。"))
 
 
 def do_restore_manager(path):
     from patcher.cli import confirmed
 
     if not os.path.isfile(path):
-        err(f"Target is not a file: {path}")
+        err(t(f"Target is not a file: {path}", f"目标不是有效文件: {path}"))
         return
 
     bak = path + BAK_EXT
     if not os.path.exists(bak):
-        warn(f"No backup for {os.path.basename(path)} (nothing to restore).")
+        warn(t(f"No backup for {os.path.basename(path)} (nothing to restore).", f"未找到 {os.path.basename(path)} 的备份文件（无需还原）。"))
         return
 
     cur_size = file_size(path)
     bak_size = file_size(bak)
     if bak_size <= 0:
-        err(f"Backup file is empty or unreadable: {bak}")
+        err(t(f"Backup file is empty or unreadable: {bak}", f"备份文件为空或无法读取: {bak}"))
         return
 
     if bak_size != cur_size:
-        warn(
-            f"Backup size ({format_bytes(bak_size)}) differs from current binary "
-            f"({format_bytes(cur_size)}) — backup may belong to an older Antigravity APP version!"
-        )
-        warn("Restoring a mismatched binary can prevent Antigravity APP from starting.")
-        if not confirmed("Restore mismatched backup anyway?"):
-            hint("Restore cancelled.")
+        warn(t(
+            f"Backup size ({format_bytes(bak_size)}) differs from current binary ({format_bytes(cur_size)}) — backup may belong to an older Antigravity APP version!",
+            f"备份大小 ({format_bytes(bak_size)}) 与当前二进制 ({format_bytes(cur_size)}) 不一致 — 备份可能属于旧版 Antigravity APP！",
+        ))
+        warn(t("Restoring a mismatched binary can prevent Antigravity APP from starting.", "还原版本不匹配的二进制可能导致 Antigravity APP 无法启动。"))
+        if not confirmed(t("Restore mismatched backup anyway?", "是否仍然强制还原此不匹配的备份？")):
+            hint(t("Restore cancelled.", "已取消还原操作。"))
             return
 
     bak_status, _ = get_status(bak)
     if bak_status in ("patched", "partial"):
-        warn(f"Backup file itself appears to be {bak_status} (not a clean original)!")
-        if not confirmed(f"Restore this {bak_status} backup anyway?"):
-            hint("Restore cancelled.")
+        warn(t(f"Backup file itself appears to be {bak_status} (not a clean original)!", f"备份文件本身处于 {bak_status} 状态（并非纯净原件）！"))
+        if not confirmed(t(f"Restore this {bak_status} backup anyway?", f"是否仍然还原这份 {bak_status} 备份？")):
+            hint(t("Restore cancelled.", "已取消还原操作。"))
             return
     elif bak_status == "unknown":
-        warn("Backup file does not match known Antigravity APP signatures.")
-        if not confirmed("Restore unverified backup anyway?"):
-            hint("Restore cancelled.")
+        warn(t("Backup file does not match known Antigravity APP signatures.", "备份文件未匹配到已知的 Antigravity APP 特征签名。"))
+        if not confirmed(t("Restore unverified backup anyway?", "是否仍然还原此未经验证的备份？")):
+            hint(t("Restore cancelled.", "已取消还原操作。"))
             return
 
     status, _ = get_status(path)
     if status not in ("patched", "partial"):
-        warn("Antigravity APP is currently not patched — skipping restore.")
-        if not confirmed("Restore from backup anyway?"):
-            hint("Restore cancelled.")
+        warn(t("Antigravity APP is currently not patched — skipping restore.", "Antigravity APP 当前未打补丁 — 默认跳过还原。"))
+        if not confirmed(t("Restore from backup anyway?", "是否仍然从备份覆盖还原？")):
+            hint(t("Restore cancelled.", "已取消还原操作。"))
             return
 
     if is_locked(path):
-        err("Binary is locked — close the app first.")
+        err(t("Binary is locked — close the app first.", "二进制文件被占用 — 请先关闭客户端。"))
         return
 
-    if not confirmed("Restore Antigravity APP from backup?"):
-        hint("Restore cancelled.")
+    if not confirmed(t("Restore Antigravity APP from backup?", "确认从备份还原 Antigravity APP？")):
+        hint(t("Restore cancelled.", "已取消还原操作。"))
         return
 
     hash_before = file_hash(path)
@@ -777,15 +786,15 @@ def do_restore_manager(path):
         atomic_replace(path, bak_data, meta_source=bak, preserve_times=True)
         fix_posix_permissions(path)
     except Exception as e:
-        err(f"Restore error: {e}")
+        err(t(f"Restore error: {e}", f"还原出错: {e}"))
         return
 
     hash_after = file_hash(path)
     resign_macos_bundle(path)
     resign_macos_binary(path)
     print()
-    panel_rows = [("Target", os.path.basename(path))]
+    panel_rows = [(t("Target", "目标文件"), os.path.basename(path))]
     if hash_before and hash_after and hash_before != hash_after:
-        panel_rows.append(("Before", f"{hash_before[:8]}...{hash_before[56:]}"))
-        panel_rows.append(("After", f"{hash_after[:8]}...{hash_after[56:]}"))
-    print_panel("RESTORE COMPLETE", panel_rows)
+        panel_rows.append((t("Before", "还原前哈希"), f"{hash_before[:8]}...{hash_before[56:]}"))
+        panel_rows.append((t("After", "还原后哈希"), f"{hash_after[:8]}...{hash_after[56:]}"))
+    print_panel(t("RESTORE COMPLETE", "备份还原完成"), panel_rows)

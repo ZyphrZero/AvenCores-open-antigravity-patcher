@@ -1,5 +1,6 @@
 import random
 
+from patcher.i18n import t
 from patcher.utils.console import warn, hint, color, COLOR_CYAN
 
 
@@ -31,15 +32,16 @@ def confirm_with_captcha(message):
     # patcher modules, while cli.py imports those same modules.
     from patcher.cli import _read_console_line
 
-    warn("Warning: this file appears to be already patched.")
-    warn("Re-patching is most likely unnecessary and may cause issues.")
-    warn("If you are sure, solve the CAPTCHA below to proceed.")
-    hint("Leave the answer empty and press Enter to return to the main menu.")
+    warn(t("Warning: this file appears to be already patched.", "警告：该文件似乎已经应用过补丁。"))
+    warn(t("Re-patching is most likely unnecessary and may cause issues.", "重复打补丁通常没有必要，且可能引发异常。"))
+    warn(t("If you are sure, solve the CAPTCHA below to proceed.", "如确认继续，请计算下方算术验证码："))
+    hint(t("Leave the answer empty and press Enter to return to the main menu.", "直接留空并按 Enter 键可返回主菜单。"))
 
     while True:
         question, expected = generate_math_captcha()
         print(f"  [?] {message}")
-        prompt = f"        {question} ({color('answer', COLOR_CYAN)}): "
+        ans_label = t("answer", "输入答案")
+        prompt = f"        {question} ({color(ans_label, COLOR_CYAN)}): "
 
         try:
             raw = _read_console_line(prompt).strip()
@@ -52,4 +54,4 @@ def confirm_with_captcha(message):
         if raw == expected:
             return True
 
-        warn("Incorrect answer. Try again with a new CAPTCHA.")
+        warn(t("Incorrect answer. Try again with a new CAPTCHA.", "答案错误，请重新计算新验证码。"))

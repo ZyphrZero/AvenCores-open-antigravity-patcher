@@ -15,6 +15,7 @@ from patcher.constants import (
     COLOR_YELLOW,
     COLOR_BOLD,
 )
+from patcher.i18n import t
 from patcher.utils.console import color, info, ok, warn, hint
 
 RELEASES_URL = GITHUB_RELEASES_URL
@@ -39,11 +40,14 @@ def print_update_status_notice():
     res = LAST_UPDATE_RESULT
     if isinstance(res, tuple) and res[0] == "update_available":
         _, tag, url = res
-        info(f"New version available: {color(tag, COLOR_GREEN, COLOR_BOLD)} (current: {color(VERSION, COLOR_YELLOW)})")
-        hint(f"Download: {color(url, COLOR_CYAN)}")
+        info(t(
+            f"New version available: {color(tag, COLOR_GREEN, COLOR_BOLD)} (current: {color(VERSION, COLOR_YELLOW)})",
+            f"发现新版本: {color(tag, COLOR_GREEN, COLOR_BOLD)}（当前版本: {color(VERSION, COLOR_YELLOW)}）",
+        ))
+        hint(t(f"Download: {color(url, COLOR_CYAN)}", f"下载地址: {color(url, COLOR_CYAN)}"))
         print()
     elif res == "up_to_date":
-        ok(f"Patcher is up to date (v{VERSION})")
+        ok(t(f"Patcher is up to date (v{VERSION})", f"当前已是最新版本 (v{VERSION})"))
         print()
 
 
@@ -97,18 +101,27 @@ def check_for_updates(silent=True, timeout=2.5):
 
     if status == "no_release":
         if not silent:
-            info(f"No published releases found on {color(GITHUB_REPO, COLOR_CYAN)} (current: v{VERSION}).")
+            info(t(
+                f"No published releases found on {color(GITHUB_REPO, COLOR_CYAN)} (current: v{VERSION}).",
+                f"仓库 {color(GITHUB_REPO, COLOR_CYAN)} 暂无已发布的 Release（当前版本: v{VERSION}）。",
+            ))
         return False
 
     if status == "rate_limited":
         if not silent:
-            warn("GitHub API rate limit reached — please try again later.")
+            warn(t(
+                "GitHub API rate limit reached — please try again later.",
+                "GitHub API 请求频率受限，请稍后再试。",
+            ))
         return False
 
     if status != "ok" or not tag:
         if not silent:
-            warn("Could not check for updates (network unreachable).")
-            hint(f"Releases page: {color(RELEASES_URL, COLOR_CYAN)}")
+            warn(t(
+                "Could not check for updates (network unreachable).",
+                "无法检查更新（网络不可达）。",
+            ))
+            hint(t(f"Releases page: {color(RELEASES_URL, COLOR_CYAN)}", f"发布页面: {color(RELEASES_URL, COLOR_CYAN)}"))
         return False
 
     current = _parse_version(VERSION)
@@ -117,13 +130,16 @@ def check_for_updates(silent=True, timeout=2.5):
     if latest > current:
         LAST_UPDATE_RESULT = ("update_available", tag, url or RELEASES_URL)
         if not silent:
-            info(f"New version available: {color(tag, COLOR_GREEN, COLOR_BOLD)} (current: {color(VERSION, COLOR_YELLOW)})")
-            hint(f"Download: {color(url or RELEASES_URL, COLOR_CYAN)}")
+            info(t(
+                f"New version available: {color(tag, COLOR_GREEN, COLOR_BOLD)} (current: {color(VERSION, COLOR_YELLOW)})",
+                f"发现新版本: {color(tag, COLOR_GREEN, COLOR_BOLD)}（当前版本: {color(VERSION, COLOR_YELLOW)}）",
+            ))
+            hint(t(f"Download: {color(url or RELEASES_URL, COLOR_CYAN)}", f"下载地址: {color(url or RELEASES_URL, COLOR_CYAN)}"))
         return True
 
     LAST_UPDATE_RESULT = "up_to_date"
     if not silent:
-        ok(f"Already up to date (v{VERSION})")
+        ok(t(f"Already up to date (v{VERSION})", f"当前已是最新版本 (v{VERSION})"))
     return False
 
 
@@ -144,13 +160,13 @@ def start_background_update_check(timeout=2.5):
 def open_releases_page():
     """Open the GitHub releases page in the default browser."""
     webbrowser.open(RELEASES_URL)
-    ok(f"Opening: {color(RELEASES_URL, COLOR_CYAN)}")
+    ok(t(f"Opening: {color(RELEASES_URL, COLOR_CYAN)}", f"正在打开: {color(RELEASES_URL, COLOR_CYAN)}"))
 
 
 def open_issues_page():
     """Open the GitHub issues page in the default browser."""
     webbrowser.open(ISSUES_URL)
-    ok(f"Opening: {color(ISSUES_URL, COLOR_CYAN)}")
+    ok(t(f"Opening: {color(ISSUES_URL, COLOR_CYAN)}", f"正在打开: {color(ISSUES_URL, COLOR_CYAN)}"))
 
 
 def handle_patch_failure():
@@ -158,21 +174,30 @@ def handle_patch_failure():
     from patcher.cli import confirmed
 
     print()
-    info("Checking for patcher updates...")
+    info(t("Checking for patcher updates...", "正在检查补丁工具更新..."))
     has_update = check_for_updates(silent=True, timeout=3.0)
 
     if has_update and isinstance(LAST_UPDATE_RESULT, tuple) and LAST_UPDATE_RESULT[0] == "update_available":
         _, tag, url = LAST_UPDATE_RESULT
-        info(f"An update for Open AG Patcher is available: {color(tag, COLOR_GREEN, COLOR_BOLD)} (current: {color(VERSION, COLOR_YELLOW)})")
-        hint(f"Download: {color(url, COLOR_CYAN)}")
-        if confirmed("A patcher update is available. Would you like to open the releases page to install it?"):
+        info(t(
+            f"An update for Open AG Patcher is available: {color(tag, COLOR_GREEN, COLOR_BOLD)} (current: {color(VERSION, COLOR_YELLOW)})",
+            f"Open AG Patcher 有可用更新: {color(tag, COLOR_GREEN, COLOR_BOLD)}（当前版本: {color(VERSION, COLOR_YELLOW)}）",
+        ))
+        hint(t(f"Download: {color(url, COLOR_CYAN)}", f"下载地址: {color(url, COLOR_CYAN)}"))
+        if confirmed(t(
+            "A patcher update is available. Would you like to open the releases page to install it?",
+            "检测到补丁工具新版本，是否在浏览器中打开下载页面？",
+        )):
             webbrowser.open(url or RELEASES_URL)
-            ok(f"Opening: {color(url or RELEASES_URL, COLOR_CYAN)}")
+            ok(t(f"Opening: {color(url or RELEASES_URL, COLOR_CYAN)}", f"正在打开: {color(url or RELEASES_URL, COLOR_CYAN)}"))
     else:
         if LAST_UPDATE_RESULT == "up_to_date":
-            ok(f"You are using the latest version of Open AG Patcher (v{VERSION}).")
+            ok(t(
+                f"You are using the latest version of Open AG Patcher (v{VERSION}).",
+                f"当前使用的已是最新版 Open AG Patcher (v{VERSION})。",
+            ))
 
-        hint(f"Issue tracker: {color(ISSUES_URL, COLOR_CYAN)}")
-        if confirmed("Would you like to open GitHub to create an issue?"):
+        hint(t(f"Issue tracker: {color(ISSUES_URL, COLOR_CYAN)}", f"问题反馈: {color(ISSUES_URL, COLOR_CYAN)}"))
+        if confirmed(t("Would you like to open GitHub to create an issue?", "是否打开 GitHub 提交 Issue 反馈？")):
             webbrowser.open(ISSUES_URL)
-            ok(f"Opening: {color(ISSUES_URL, COLOR_CYAN)}")
+            ok(t(f"Opening: {color(ISSUES_URL, COLOR_CYAN)}", f"正在打开: {color(ISSUES_URL, COLOR_CYAN)}"))

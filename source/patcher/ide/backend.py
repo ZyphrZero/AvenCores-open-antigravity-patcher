@@ -6,6 +6,7 @@ import sys
 import time
 
 from patcher.agy.patcher import CLI_GATE_ARM64_ALL, CLI_GATE_X64_ALL
+from patcher.i18n import t
 from patcher.manager.patcher import MANAGER_GATE, MANAGER_GATE_X64
 from patcher.utils.atomic import atomic_replace, atomic_write_text
 from patcher.utils.console import err, info, ok
@@ -117,7 +118,7 @@ def patch_backend_binary(binary_path):
         fix_posix_permissions(str(binary))
         resign_macos_binary(str(binary))
         for offset, description in gates:
-            info(f"Backend: {description} @ 0x{offset:x}")
+            info(t(f"Backend: {description} @ 0x{offset:x}", f"后端门控: {description} @ 0x{offset:x}"))
     return True
 
 
@@ -127,7 +128,10 @@ def patch_bundle(main_js):
         return True
     binary = find_gemini_antigravity_binary()
     if not binary:
-        err("Bundled backend is not installed. Start IDE once to download it, close IDE, then re-run the patch.")
+        err(t(
+            "Bundled backend is not installed. Start IDE once to download it, close IDE, then re-run the patch.",
+            "尚未安装捆绑后端。请先启动一次 IDE 使其完成下载，完全关闭 IDE 后再重新运行补丁。",
+        ))
         return False
     binary = Path(binary)
     try:
@@ -149,17 +153,20 @@ def patch_bundle(main_js):
             fix_posix_permissions(str(binary))
             resign_macos_binary(str(binary))
             for offset, description in gates:
-                info(f"Backend: {description} @ 0x{offset:x}")
+                info(t(f"Backend: {description} @ 0x{offset:x}", f"后端门控: {description} @ 0x{offset:x}"))
         if new_loader != loader_data:
             if sys.platform == "darwin":
                 ensure_macos_writable(str(loader))
             atomic_write_text(str(loader), new_loader.decode("utf-8"))
             fix_posix_permissions(str(loader))
-        ok(f"Bundled backend patched: {binary}")
-        ok("Bundled installer keeps the patched backend (including background updates).")
+        ok(t(f"Bundled backend patched: {binary}", f"捆绑后端修补完成: {binary}"))
+        ok(t(
+            "Bundled installer keeps the patched backend (including background updates).",
+            "内置加载器已注入防覆写保护（后台更新不会覆盖已修补后端）。",
+        ))
         return True
     except (OSError, LookupError, ValueError) as exc:
-        err(f"Bundled backend patch failed: {exc}")
+        err(t(f"Bundled backend patch failed: {exc}", f"捆绑后端修补失败: {exc}"))
         return False
 
 
@@ -192,8 +199,8 @@ def restore_bundle(main_js):
             fix_posix_permissions(str(path))
             if is_bin:
                 resign_macos_binary(str(path))
-            ok(f"Restored: {path}")
+            ok(t(f"Restored: {path}", f"已还原: {path}"))
         return True
     except (OSError, LookupError, ValueError) as exc:
-        err(f"Bundled backend restore failed: {exc}")
+        err(t(f"Bundled backend restore failed: {exc}", f"捆绑后端还原失败: {exc}"))
         return False

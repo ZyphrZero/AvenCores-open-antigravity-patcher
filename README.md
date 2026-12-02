@@ -47,7 +47,7 @@
 - **Antigravity CLI (`agy`) 全架构多门控补丁**：通过 `MultiGate` 在机器码层面移除 x86-64 / ARM64 的「Eligibility Check」拦截，完整覆盖 **CLI 1.5.21 / 1.5.22+**（Linux glibc/musl、macOS、Windows）：x86-64 同步修补 `IneligibilityFromResult` (`rax`)、`handleAuthResult.func1` (`rcx`) 与 `(*AuthStatus).EligibilityError`；ARM64 同步修补 `w1`/`w2`/`w4`/`w8` 与 `(*AuthStatus).EligibilityError`。
 - **VS Code 扩展补丁（支持 1.12 / 1.13+ 压缩版）**：同时兼容旧版与 **1.12.0 / 1.13.0+ 压缩混淆版** `extension.js` 防覆写保护，并对 `~/.gemini/bin` 中的后端二进制同步应用 `hasValidAuth` + CLI 双门控补丁。
 - **安全可逆**：修改前自动备份（`.bak` / `.agybak` / `.vscodebak`）；Linux/macOS 使用同目录临时文件 + `fsync` + `os.replace` 原子替换（保留权限与属主，拒绝修改符号链接，运行中进程不阻塞替换）；macOS 修改后自动执行 ad-hoc 重签名并移除 quarantine 属性。
-- **跨平台提权与更新检查**：Windows 自动请求 UAC，Linux/macOS 提示 `sudo` 提权；支持启动自动检查和手动检查更新。
+- **跨平台提权、中英双语切换与更新检查**：内置 **简体中文 / English** 界面实时切换（支持自动识别系统语言、主菜单 `13` / `L` 键一键切换并持久化保存，以及 `--lang zh` / `--lang en` 启动参数）；Windows 自动请求 UAC，Linux/macOS 提示 `sudo` 提权；支持启动自动检查和手动检查更新。
 
 ---
 
@@ -76,6 +76,7 @@
 | `10` | Open GitHub repository | 在浏览器中打开项目仓库 |
 | `11` | Select custom path | 手动指定 IDE / APP / CLI / VS Code 扩展的目标路径 |
 | `12` | About program | 查看程序版本与相关信息 |
+| `13` / `L` | Language / 语言切换 | 在 **简体中文** 与 **English** 界面之间实时切换并自动记住偏好 |
 | **`0`** | **Exit** | 退出程序 |
 
 ### 命令行运行
@@ -109,6 +110,10 @@ python3 main.py /usr/local/bin/agy
 python main.py --check-ide
 python main.py --patch-ide "C:\Users\<username>\AppData\Local\Programs\Antigravity IDE"
 python main.py --restore-ide "C:\Users\<username>\AppData\Local\Programs\Antigravity IDE"
+
+# 显式指定界面语言（简体中文 / English）
+python main.py --lang zh
+python main.py --lang en
 ```
 
 > 若当前工作目录中直接存在 `main.js`，工具会优先使用该文件，请避免在包含其他项目 `main.js` 的目录直接运行 `python main.py`。
@@ -339,14 +344,16 @@ python -m unittest discover -s test-agy -v
 │   ├── test_manager_ineligible.py             # Antigravity APP 2.35.1+ 客户端门控单元测试
 │   └── patcher/
 │       ├── constants.py                       # 版本号、最低版本与常量定义
+│       ├── i18n.py                            # 简体中文 / English 双语切换与偏好持久化
 │       ├── cli.py                             # 交互式菜单与控制台流程
 │       ├── ide/                               # Antigravity IDE (main.js、2.9+ 捆绑后端与直连 CLI 命令)
 │       ├── manager/                           # Antigravity APP (language_server) 发现与双门控修补
 │       ├── agy/                               # Antigravity CLI (agy) 发现与机器码修补
 │       ├── vscode/                            # VS Code 扩展与 ~/.gemini/bin 修补
 │       └── utils/                             # 提权、原子替换、重签名、备份哈希与更新检查
-├── tests/                                     # IDE、捆绑后端、加载器与 CLI 多门控单元测试
+├── tests/                                     # IDE、捆绑后端、加载器、i18n 与 CLI 多门控单元测试
 │   ├── test_backend.py
+│   ├── test_i18n.py
 │   └── test_ide.py
 └── test-agy/
     ├── AGENTS.md                              # CLI 签名验证与逆向维护指南

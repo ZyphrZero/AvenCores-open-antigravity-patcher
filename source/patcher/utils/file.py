@@ -182,6 +182,7 @@ def resign_macos_bundle(main_js_path):
     if sys.platform != "darwin":
         return
 
+    from patcher.i18n import t
     from patcher.utils.console import info, ok, warn
 
     app_path = find_app_bundle(main_js_path)
@@ -189,19 +190,19 @@ def resign_macos_bundle(main_js_path):
         # Target is outside an .app bundle (e.g. standalone/portable directory)
         return
 
-    info(f"Re-signing {os.path.basename(app_path)} (ad-hoc)...")
+    info(t(f"Re-signing {os.path.basename(app_path)} (ad-hoc)...", f"正在重签名 {os.path.basename(app_path)} (ad-hoc)..."))
     try:
         subprocess.run(
             ["/usr/bin/codesign", "--force", "--deep", "--sign", "-", app_path],
             check=True, capture_output=True, text=True, timeout=60,
         )
-        ok("Ad-hoc signature applied")
+        ok(t("Ad-hoc signature applied", "已应用 ad-hoc 重签名"))
     except FileNotFoundError:
-        warn("codesign not found - install Xcode Command Line Tools")
+        warn(t("codesign not found - install Xcode Command Line Tools", "未找到 codesign，请先安装 Xcode Command Line Tools"))
         return
     except subprocess.CalledProcessError as e:
         stderr = (e.stderr or "").strip()
-        warn(f"codesign failed: {stderr}")
+        warn(t(f"codesign failed: {stderr}", f"codesign 签名失败: {stderr}"))
         return
 
     remove_macos_quarantine(app_path)
@@ -217,17 +218,18 @@ def resign_macos_binary(path):
     if sys.platform != "darwin":
         return
 
+    from patcher.i18n import t
     from patcher.utils.console import info, ok, warn
 
     real = os.path.realpath(path)
-    info(f"Re-signing {os.path.basename(real)} (ad-hoc)...")
+    info(t(f"Re-signing {os.path.basename(real)} (ad-hoc)...", f"正在重签名 {os.path.basename(real)} (ad-hoc)..."))
     try:
         subprocess.run(
             ["/usr/bin/codesign", "--force", "--sign", "-", real],
             check=True, capture_output=True, text=True, timeout=60,
         )
-        ok("Ad-hoc signature applied")
+        ok(t("Ad-hoc signature applied", "已应用 ad-hoc 重签名"))
     except FileNotFoundError:
-        warn("codesign not found — install Xcode Command Line Tools")
+        warn(t("codesign not found — install Xcode Command Line Tools", "未找到 codesign — 请先安装 Xcode Command Line Tools"))
     except subprocess.CalledProcessError as e:
-        warn(f"codesign failed: {(e.stderr or '').strip()}")
+        warn(t(f"codesign failed: {(e.stderr or '').strip()}", f"codesign 签名失败: {(e.stderr or '').strip()}"))

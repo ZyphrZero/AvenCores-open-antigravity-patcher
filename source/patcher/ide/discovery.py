@@ -139,10 +139,12 @@ def find_portable_candidates(search_type="ide"):
                             if dirpath not in candidates:
                                 candidates.append(dirpath)
                                 label = "Antigravity IDE"
+                                from patcher.i18n import t
+                                msg = t(f"Found portable {label} at: {dirpath}", f"发现便携版 {label}: {dirpath}")
                                 try:
-                                    ok(f"Found portable {label} at: {dirpath}")
+                                    ok(msg)
                                 except Exception:
-                                    print(f"  [+] Found portable {label} at: {dirpath}")
+                                    print(f"  [+] {msg}")
                                 break
                 elif search_type == "antigravity":
                     if os.path.exists(os.path.join(dirpath, "resources", "app.asar")) or \
@@ -150,10 +152,12 @@ def find_portable_candidates(search_type="ide"):
                         if dirpath not in candidates:
                             candidates.append(dirpath)
                             label = "Antigravity APP"
+                            from patcher.i18n import t
+                            msg = t(f"Found portable {label} at: {dirpath}", f"发现便携版 {label}: {dirpath}")
                             try:
-                                ok(f"Found portable {label} at: {dirpath}")
+                                ok(msg)
                             except Exception:
-                                print(f"  [+] Found portable {label} at: {dirpath}")
+                                print(f"  [+] {msg}")
 
     return candidates
 

@@ -9,6 +9,7 @@ import contextlib
 import filecmp
 
 from patcher.constants import COLOR_CYAN
+from patcher.i18n import t
 from patcher.utils.console import (
     color,
     info,
@@ -439,11 +440,17 @@ def _make_backup(path, refresh_allowed=True):
         if filecmp.cmp(path, bak, shallow=False):
             return  # backup already matches this build
         if not refresh_allowed:
-            warn(f"Backup already exists and differs from current binary; preserving {os.path.basename(bak)}")
+            warn(t(
+                f"Backup already exists and differs from current binary; preserving {os.path.basename(bak)}",
+                f"备份文件已存在且与当前二进制不同，保留纯净备份 {os.path.basename(bak)}",
+            ))
             return
-        info(f"Backup is stale (app updated) — refreshing {os.path.basename(path)}{BAK_EXT}")
+        info(t(
+            f"Backup is stale (app updated) — refreshing {os.path.basename(path)}{BAK_EXT}",
+            f"检测到 CLI 已更新，正在刷新备份 -> {os.path.basename(path)}{BAK_EXT}",
+        ))
     else:
-        info(f"Creating backup -> {os.path.basename(path)}{BAK_EXT}")
+        info(t(f"Creating backup -> {os.path.basename(path)}{BAK_EXT}", f"正在创建备份 -> {os.path.basename(path)}{BAK_EXT}"))
     if sys.platform == "darwin":
         ensure_macos_writable(path)
     try:
@@ -455,13 +462,13 @@ def _make_backup(path, refresh_allowed=True):
             and e.errno in (errno.EPERM, errno.EACCES)
         )
         if need_retry:
-            warn("Backup blocked by macOS flags, retrying after removing flags...")
+            warn(t("Backup blocked by macOS flags, retrying after removing flags...", "macOS 标志阻止创建备份，清除标志后重试..."))
             ensure_macos_writable(path)
             shutil.copy2(path, bak)
         else:
             raise
     fix_posix_permissions(bak)
-    ok(f"Backup: {os.path.basename(bak)} ({format_bytes(file_size(bak))})")
+    ok(t(f"Backup: {os.path.basename(bak)} ({format_bytes(file_size(bak))})", f"已创建备份: {os.path.basename(bak)} ({format_bytes(file_size(bak))})"))
 
 
 def _copy_to_user_bin(path):
@@ -471,7 +478,7 @@ def _copy_to_user_bin(path):
     dest_path = os.path.join(dest_dir, "agy")
     if os.path.abspath(path) == os.path.abspath(dest_path):
         return
-    info(f"Storing file in user system folder -> {dest_path}")
+    info(t(f"Storing file in user system folder -> {dest_path}", f"正在同步复制至用户可执行目录 -> {dest_path}"))
     try:
         os.makedirs(dest_dir, exist_ok=True)
         if os.path.exists(dest_path):
@@ -481,9 +488,9 @@ def _copy_to_user_bin(path):
                 pass
         shutil.copy2(path, dest_path)
         os.chmod(dest_path, 0o755)
-        ok(f"File successfully copied to: {dest_path}")
+        ok(t(f"File successfully copied to: {dest_path}", f"文件已成功复制至: {dest_path}"))
     except Exception as e:
-        warn(f"Could not copy file to {dest_path}: {e}")
+        warn(t(f"Could not copy file to {dest_path}: {e}", f"无法复制文件至 {dest_path}: {e}"))
 
 
 def do_patch_agy(path):
@@ -496,8 +503,8 @@ def do_patch_agy(path):
         return
 
     hash_before = file_hash(path)
-    info(f"Target: {color(path, COLOR_CYAN)}")
-    hint(f"Size: {color(format_bytes(file_size(path)), COLOR_CYAN)}")
+    info(t(f"Target: {color(path, COLOR_CYAN)}", f"目标路径: {color(path, COLOR_CYAN)}"))
+    hint(t(f"Size: {color(format_bytes(file_size(path)), COLOR_CYAN)}", f"文件大小: {color(format_bytes(file_size(path)), COLOR_CYAN)}"))
     print()
 
     write_success = False
@@ -506,13 +513,13 @@ def do_patch_agy(path):
     for attempt in range(2):
         if is_locked(path):
             if attempt == 0:
-                warn("Binary is locked (Antigravity CLI is running).")
-                if confirmed("Would you like to automatically close running agy processes and retry?"):
+                warn(t("Binary is locked (Antigravity CLI is running).", "二进制文件被占用（Antigravity CLI 正在运行）。"))
+                if confirmed(t("Would you like to automatically close running agy processes and retry?", "是否自动关闭正在运行的 agy 进程并重试？")):
                     terminate_processes(["agy"])
                     import time
                     time.sleep(1.5)
                     continue
-            err("File is locked — close Antigravity CLI first.")
+            err(t("File is locked — close Antigravity CLI first.", "文件仍被占用 — 请先关闭 Antigravity CLI。"))
             return
 
         # Scan read-only view and close mmap before writing
@@ -547,8 +554,8 @@ def do_patch_agy(path):
                                 patches.append((off, g))
 
                 if all_patched:
-                    hint("agy already patched (all gates).")
-                    if not confirm_with_captcha("Apply patch anyway?"):
+                    hint(t("agy already patched (all gates).", "agy 已打补丁（全部门控均已生效）。"))
+                    if not confirm_with_captcha(t("Apply patch anyway?", "是否仍然重新应用补丁？")):
                         return
                     force_repatch = True
                     patches = []
@@ -557,9 +564,9 @@ def do_patch_agy(path):
                             for off in offsets:
                                 patches.append((off, g))
                 elif any_patched:
-                    hint("Partially patched — applying missing CLI gate(s).")
+                    hint(t("Partially patched — applying missing CLI gate(s).", "检测到半补丁状态 — 正在补齐缺失的 CLI 门控。"))
         except OSError as e:
-            err(f"Read error: {e}")
+            err(t(f"Read error: {e}", f"读取文件失败: {e}"))
             return
 
         if not patches:
@@ -568,13 +575,13 @@ def do_patch_agy(path):
         try:
             _make_backup(path, refresh_allowed=not any_patched)
         except (PermissionError, OSError) as e:
-            err(f"Backup error: {e}")
+            err(t(f"Backup error: {e}", f"创建备份失败: {e}"))
             if sys.platform == "darwin":
-                hint("macOS blocked writing (Errno 1 Operation not permitted).")
-                hint("Close Antigravity CLI, then re-run the patcher with sudo:")
+                hint(t("macOS blocked writing (Errno 1 Operation not permitted).", "macOS 阻止了写入操作 (Errno 1 Operation not permitted)。"))
+                hint(t("Close Antigravity CLI, then re-run the patcher with sudo:", "请先关闭 Antigravity CLI，再使用 sudo 重新运行补丁工具："))
                 hint("  sudo python main.py   (or sudo ./Open_AG_Patcher)")
             else:
-                hint("No write access — re-run as admin/root and close agy first.")
+                hint(t("No write access — re-run as admin/root and close agy first.", "无写入权限 — 请先关闭 agy 并以管理员/root 身份重新运行。"))
             handle_patch_failure()
             return
 
@@ -612,34 +619,34 @@ def do_patch_agy(path):
         except PermissionError as e:
             if attempt == 0:
                 if sys.platform == "darwin":
-                    warn(f"Write blocked by macOS (flags/owner): {e}")
+                    warn(t(f"Write blocked by macOS (flags/owner): {e}", f"macOS 阻止写入（锁定标志/属主）: {e}"))
                     ensure_macos_writable(path)
                     import time
                     time.sleep(0.5)
                     continue
-                warn(f"Permission denied (file locked): {e}")
-                if confirmed("Would you like to automatically close running agy processes and retry?"):
+                warn(t(f"Permission denied (file locked): {e}", f"权限被拒绝（文件被占用）: {e}"))
+                if confirmed(t("Would you like to automatically close running agy processes and retry?", "是否自动关闭正在运行的 agy 进程并重试？")):
                     terminate_processes(["agy"])
                     import time
                     time.sleep(1.5)
                     continue
-            err(f"Write error (Permission denied): {e}")
+            err(t(f"Write error (Permission denied): {e}", f"写入失败（权限不足）: {e}"))
             if sys.platform == "darwin":
-                hint("Close Antigravity CLI and re-run with sudo: sudo python main.py")
+                hint(t("Close Antigravity CLI and re-run with sudo: sudo python main.py", "请先关闭 Antigravity CLI 并使用 sudo 重试: sudo python main.py"))
             handle_patch_failure()
             return
         except OSError as e:
             if e.errno in (errno.EPERM, errno.EACCES) and attempt == 0 and sys.platform == "darwin":
-                warn(f"Write blocked by macOS (flags/owner): {e}")
+                warn(t(f"Write blocked by macOS (flags/owner): {e}", f"macOS 阻止写入（锁定标志/属主）: {e}"))
                 ensure_macos_writable(path)
                 import time
                 time.sleep(0.5)
                 continue
-            err(f"Write error: {e}")
+            err(t(f"Write error: {e}", f"写入失败: {e}"))
             handle_patch_failure()
             return
         except Exception as e:
-            err(f"Write error: {e}")
+            err(t(f"Write error: {e}", f"写入失败: {e}"))
             handle_patch_failure()
             return
 
@@ -653,47 +660,50 @@ def do_patch_agy(path):
     if os.name == "posix":
         _copy_to_user_bin(path)
     print()
-    step("Patch agy binary", True, f"{len(patches)} gate(s)")
+    step(t("Patch agy binary", "修补 agy 二进制文件"), True, t(f"{len(patches)} gate(s)", f"共应用 {len(patches)} 处门控"))
     print()
     panel_rows = [
-        ("Target", os.path.basename(path)),
+        (t("Target", "目标文件"), os.path.basename(path)),
     ]
     for off, g in patches:
-        panel_rows.append(("Gate", f"{g.desc} @ 0x{off:x}"))
+        panel_rows.append((t("Gate", "已修补门控"), f"{g.desc} @ 0x{off:x}"))
     if hash_before and hash_after:
-        panel_rows.append(("Before", f"{hash_before[:8]}...{hash_before[56:]}"))
-        panel_rows.append(("After", f"{hash_after[:8]}...{hash_after[56:]}"))
-    print_panel("PATCH COMPLETE", panel_rows)
+        panel_rows.append((t("Before", "修补前哈希"), f"{hash_before[:8]}...{hash_before[56:]}"))
+        panel_rows.append((t("After", "修补后哈希"), f"{hash_after[:8]}...{hash_after[56:]}"))
+    print_panel(t("PATCH COMPLETE", "补丁修补完成"), panel_rows)
     if os.name == "nt" and had_authenticode:
-        hint("Note: patching invalidates the Windows PE Authenticode signature (restore from .agybak if blocked by Smart App Control / AppLocker).")
-    hint("Restart Antigravity CLI for the change to take effect.")
+        hint(t(
+            "Note: patching invalidates the Windows PE Authenticode signature (restore from .agybak if blocked by Smart App Control / AppLocker).",
+            "提示：字节修补会使原 Windows PE Authenticode 签名失效（若受 Smart App Control / AppLocker 拦截，可通过 .agybak 还原）。",
+        ))
+    hint(t("Restart Antigravity CLI for the change to take effect.", "请重启 Antigravity CLI 使修改生效。"))
 
 
 def do_restore_agy(path):
     from patcher.cli import confirmed
 
     if not os.path.isfile(path):
-        err(f"Target is not a file: {path}")
+        err(t(f"Target is not a file: {path}", f"目标不是有效文件: {path}"))
         return
 
     bak = path + BAK_EXT
     if not os.path.exists(bak):
-        warn(f"No backup for {os.path.basename(path)} (nothing to restore).")
+        warn(t(f"No backup for {os.path.basename(path)} (nothing to restore).", f"未找到 {os.path.basename(path)} 的备份文件（无需还原）。"))
         return
 
     status, _ = get_status(path)
     if status not in ("patched", "partial"):
-        warn("agy is not patched — skipping restore (backup may be a different build).")
-        if not confirmed("Restore from backup anyway?"):
-            hint("Restore cancelled.")
+        warn(t("agy is not patched — skipping restore (backup may be a different build).", "agy 当前未打补丁 — 默认跳过还原（备份可能属于其他构建版本）。"))
+        if not confirmed(t("Restore from backup anyway?", "是否仍然强制从备份还原？")):
+            hint(t("Restore cancelled.", "已取消还原操作。"))
             return
 
     if is_locked(path):
-        err("Binary is locked — close Antigravity CLI first.")
+        err(t("Binary is locked — close Antigravity CLI first.", "二进制文件被占用 — 请先关闭 Antigravity CLI。"))
         return
 
-    if not confirmed("Restore agy from backup?"):
-        hint("Restore cancelled.")
+    if not confirmed(t("Restore agy from backup?", "确认从备份还原 agy？")):
+        hint(t("Restore cancelled.", "已取消还原操作。"))
         return
 
     hash_before = file_hash(path)
@@ -705,7 +715,7 @@ def do_restore_agy(path):
         atomic_replace(path, bak_data, meta_source=bak, preserve_times=True)
         fix_posix_permissions(path)
     except Exception as e:
-        err(f"Restore error: {e}")
+        err(t(f"Restore error: {e}", f"还原出错: {e}"))
         return
 
     hash_after = file_hash(path)
@@ -714,8 +724,8 @@ def do_restore_agy(path):
     if os.name == "posix":
         _copy_to_user_bin(path)
     print()
-    panel_rows = [("Target", os.path.basename(path))]
+    panel_rows = [(t("Target", "目标文件"), os.path.basename(path))]
     if hash_before and hash_after and hash_before != hash_after:
-        panel_rows.append(("Before", f"{hash_before[:8]}...{hash_before[56:]}"))
-        panel_rows.append(("After", f"{hash_after[:8]}...{hash_after[56:]}"))
-    print_panel("RESTORE COMPLETE", panel_rows)
+        panel_rows.append((t("Before", "还原前哈希"), f"{hash_before[:8]}...{hash_before[56:]}"))
+        panel_rows.append((t("After", "还原后哈希"), f"{hash_after[:8]}...{hash_after[56:]}"))
+    print_panel(t("RESTORE COMPLETE", "备份还原完成"), panel_rows)
