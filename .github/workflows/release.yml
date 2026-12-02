@@ -56,7 +56,7 @@ jobs:
             pyinstaller_name: Open_AG_Patcher_Linux_arm64
             artifact_file: Open_AG_Patcher_Linux_arm64
           - label: macos-universal2
-            os: macos-latest
+            os: macos-15-intel
             os_kind: macos
             arch: universal2
             pyinstaller_name: Open_AG_Patcher_macOS
@@ -64,11 +64,11 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python (${{ matrix.arch }})
         if: matrix.arch != 'universal2'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           architecture: ${{ matrix.arch }}
@@ -246,7 +246,7 @@ jobs:
           print("Smoke test passed for", os.path.basename(exe))
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.label }}
           path: source/dist/${{ matrix.artifact_file }}
@@ -264,10 +264,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all platform binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: bin-*
           path: release-assets
