@@ -187,6 +187,7 @@ Verified Antigravity 2.0 builds (for reference only — the patcher scans signat
 - **ARM64**:
   - Covers legacy `w1`, CLI 1.2.7+ inline `w2` (`mov w2, #1` / `22 00 80 52`), helper `w4` (`mov w4, #1` / `24 00 80 52`), and **CLI 1.5.22+** helper `w8` (`mov w8, #1` / `28 00 80 52`);
   - `CLI_GATE_ELIG_ERR_ARM64` (CLI 1.5.x+ `(*AuthStatus).EligibilityError`): Writes `mov x0, xzr; mov x1, xzr; ret` (`e0 03 1f aa e1 03 1f aa c0 03 5f d6`) at function entry.
+- **Embedded `language_server` & Authenticode note**: When the monolithic `agy` binary embeds `authclient.(*PersonalAuthValidator).Validate` (present across all 1.5.21 / 1.5.22 builds), the patcher also sets `hasValidAuth=true` to cover `agy remote-control` (Hub / browser view) and `agy acp` server flows. Note that official Windows `agy.exe` builds carry a `Google LLC` Authenticode signature, which is invalidated when bytes are modified (restore from `.agybak` on systems enforcing strict Smart App Control or AppLocker code-signing policies).
 - **Partial-state & backup safety**: Binaries patched by older single-gate patchers report `partial` and are upgraded in place while **preserving the pristine `.agybak`**; reversible via **RESTORE → `7`**. Official CLI release compatibility can be verified via `test-agy/test_cli_releases.py`.
 
 ### 4. Google Antigravity VS Code Extension

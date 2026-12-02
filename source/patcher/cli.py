@@ -147,7 +147,6 @@ def _read_console_line(prompt):
         sys.stdin.encoding,
         locale.getpreferredencoding(False),
         "utf-8",
-        "cp1251",
         "latin-1",
     ]
     for encoding in [e for e in encodings if e]:
@@ -166,8 +165,8 @@ def prompt_yn(question):
 
 
 def confirmed(question):
-    """Возвращает True, если пользователь ответил 'y'."""
-    return prompt_yn(question) in ("y", "yes", "\u0434", "\u0434\u0430")
+    """Return True when the user answers yes."""
+    return prompt_yn(question) in ("y", "yes")
 
 
 def offer_download_and_block(software_name="Antigravity", target_type=None):
@@ -228,7 +227,7 @@ def offer_download_and_block(software_name="Antigravity", target_type=None):
 
 
 def _kv(label, value_text, value_color):
-    """Отформатированная пара ключ/значение с выравниванием меток."""
+    """Print an aligned key/value status line."""
     print(f"      {label:<9}{color(value_text, value_color)}")
 
 
@@ -348,7 +347,7 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
 
     print()
 
-    # 4. Antigravity VS Code Extension Info (extension.js + бинарь agy)
+    # 4. Antigravity VS Code Extension Info (extension.js + agy binary)
     print_menu_section("ANTIGRAVITY VS CODE EXTENSION")
     _kv("Target:", vscode_path if vscode_path else "Not found", COLOR_CYAN)
     if vscode_path and os.path.isfile(vscode_path):
@@ -414,29 +413,27 @@ def redraw_main_screen(main_js_path, manager_path="", agy_path="", vscode_path="
 
 
 def set_vscode_path(new_path):
-    """Колбэк для do_patch_vscode_flow — обновляет локальную переменную vscode_path
-    в кадре run_cli (через sys._getframe)."""
+    """Callback for do_patch_vscode_flow to update vscode_path in run_cli."""
     frame = sys._getframe(2)
     if frame.f_code.co_name == "run_cli":
         frame.f_locals["vscode_path"] = new_path
 
 
 def set_vscode_agy_path(new_path):
-    """Колбэк для do_patch_vscode_flow — обновляет локальную переменную vscode_agy_path
-    в кадре run_cli (через sys._getframe)."""
+    """Callback for do_patch_vscode_flow to update vscode_agy_path in run_cli."""
     frame = sys._getframe(2)
     if frame.f_code.co_name == "run_cli":
         frame.f_locals["vscode_agy_path"] = new_path
 
 
 def do_patch_vscode_flow(vscode_path, vscode_agy_path, set_js_cb=None, set_agy_cb=None):
-    """Патчит расширение google.google-antigravity (extension.js) и бинарь
-    ~/.gemini/bin/antigravity (agy) через agy-патчер.
+    """Patch the google.google-antigravity VS Code extension (extension.js) and
+    its downloaded backend binary in ~/.gemini/bin (antigravity / agy).
 
-    Патч блокируется, пока не найдены ОБА файла: extension.js и бинарь agy."""
+    Patching is blocked until BOTH extension.js and the backend binary are found."""
     from patcher.agy.patcher import do_patch_agy
 
-    # --- 0. Предварительный поиск: оба файла должны существовать ---
+    # --- 0. Pre-flight check: both target files must exist ---
     if not vscode_path or not os.path.isfile(vscode_path):
         vscode_path = find_extension_js()
         if vscode_path and set_js_cb:
@@ -462,11 +459,11 @@ def do_patch_vscode_flow(vscode_path, vscode_agy_path, set_js_cb=None, set_agy_c
         hint("run it once — it downloads the binary to ~/.gemini/bin automatically.")
         return False
 
-    # --- 1. Патчим extension.js ---
+    # --- 1. Patch extension.js ---
     if not do_patch_vscode(vscode_path):
         return False
 
-    # --- 2. Патчим бинарь ~/.gemini/bin/antigravity (или agy): auth + CLI гейты ---
+    # --- 2. Patch ~/.gemini/bin/antigravity (or agy): auth + CLI gates ---
     print()
     info(f"Found downloaded binary: {color(vscode_agy_path, COLOR_CYAN)}")
     from patcher.ide.backend import patch_backend_binary
@@ -474,7 +471,7 @@ def do_patch_vscode_flow(vscode_path, vscode_agy_path, set_js_cb=None, set_agy_c
         patch_backend_binary(vscode_agy_path)
         ok(f"Extension backend patched: {vscode_agy_path}")
     except LookupError:
-        # Фолбэк для старых CLI-бинарей без встроенного MANAGER_GATE
+        # Fallback for legacy standalone CLI binaries without embedded MANAGER_GATE
         do_patch_agy(vscode_agy_path)
     except (OSError, ValueError) as e:
         err(f"Extension backend patch failed: {e}")
@@ -490,12 +487,12 @@ def run_cli():
     vscode_agy_path = ""
     searched = False
 
-    # 1. Проверяем аргументы командной строки
+    # 1. Inspect command-line arguments
     if len(sys.argv) > 1:
         args = [a for a in sys.argv[1:] if a not in ("--rollback", "-r")]
         if args:
             arg = " ".join(args)
-            # Пытаемся определить тип цели
+            # Detect target product type from argument path
             ide_path = resolve_target_path(arg)
             if ide_path and os.path.isdir(ide_path):
                 ide_path = find_main_js(ide_path)
@@ -503,26 +500,26 @@ def run_cli():
             if ide_path and os.path.isfile(ide_path) and ide_path.endswith("main.js"):
                 main_js_path = ide_path
             else:
-                # Пробуем как Antigravity 2.0 (Manager / language_server)
+                # Try as Antigravity 2.0 (Manager / language_server)
                 mgr_path = resolve_manager_path(arg)
                 if mgr_path and os.path.isfile(mgr_path):
                     manager_path = mgr_path
                 else:
-                    # Пробуем как CLI (agy)
+                    # Try as Antigravity CLI (agy)
                     agy_p = resolve_agy_path(arg)
                     if agy_p and os.path.isfile(agy_p):
                         agy_path = agy_p
                     else:
                         err(f"Provided path does not exist or invalid: {arg}")
 
-    # 2. Проверяем текущую директорию (для Antigravity IDE)
+    # 2. Check current working directory for main.js (Antigravity IDE)
     if not main_js_path and not manager_path and not agy_path:
         local = os.path.join(os.getcwd(), "main.js")
         if os.path.exists(local):
             main_js_path = local
             info("Found main.js in current directory")
 
-    # 3. Авто-поиск в системе
+    # 3. Auto-discover standard installations on the system
     if not main_js_path and not manager_path and not agy_path:
         info("Searching for installations...")
         searched = True
@@ -534,8 +531,8 @@ def run_cli():
         manager_path = find_manager_binary()
         agy_path = find_agy_binary()
 
-    # VS Code extension и его бинарь agy ищем всегда — независимо от того,
-    # найдены ли остальные цели (это отдельный продукт со своей директорией).
+    # Always discover the VS Code extension and its ~/.gemini/bin binary independently
+    # since it lives in its own extension directory regardless of standalone installs.
     if not vscode_path or not vscode_agy_path:
         if not searched:
             info("Searching for installations...")
@@ -544,7 +541,7 @@ def run_cli():
         if not vscode_agy_path:
             vscode_agy_path = find_gemini_antigravity_binary()
 
-    # Если ничего не нашли вообще, даем выбор между открытием страницы загрузки и вводом пути
+    # If no targets were auto-detected, offer download page or manual path entry
     if not main_js_path and not manager_path and not agy_path:
         warn("No installations found automatically.")
         hint(f"Download URL: {color(DOWNLOAD_URL, COLOR_CYAN)}")
@@ -615,7 +612,7 @@ def run_cli():
         if choice == "0":
             return
 
-        # Пустой ввод — не выходим, просто перерисовываем меню
+        # Empty input: redraw the menu without exiting
         if choice == "":
             redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path,
                                vscode_agy_path, show_search_line=searched)

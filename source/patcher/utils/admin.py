@@ -19,7 +19,7 @@ def run_as_admin():
     if is_admin():
         return True
 
-    # Автоматическое повышение прав с обработкой путей с пробелами
+    # Relaunch via UAC with quoted arguments to preserve paths containing spaces
     if getattr(sys, "frozen", False):
         executable = sys.executable
         args_str = " ".join([f'"{a}"' for a in sys.argv[1:]])
@@ -36,7 +36,7 @@ def run_as_admin():
 
 
 def terminate_processes(names):
-    """Пытается завершить процессы по их именам."""
+    """Attempt to terminate running processes matching the given names."""
     success = False
     for name in names:
         try:

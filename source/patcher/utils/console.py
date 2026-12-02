@@ -196,7 +196,7 @@ def step(name, applied, detail=""):
 
 
 def _center_line(text, width=MENU_WIDTH):
-    """Дополняет строку пробелами справа до полной ширины панели меню."""
+    """Right-pad a line with spaces up to the full menu panel width."""
     visible = _visible_len(text)
     if visible >= width:
         return text
@@ -205,27 +205,21 @@ def _center_line(text, width=MENU_WIDTH):
 
 # ─── Menu UI helpers ──────────────────────────────────────────────────────────
 def print_menu_section(title):
-    """Заголовок секции меню, обведённый тонкой линией.
+    """Render a menu section header framed by a thin horizontal rule.
 
-    Пример:  ── PATCH ────────────────────────────────
-    Ширина всей строки (включая ведущий ─) равна MENU_WIDTH,
-    чтобы правый край совпадал с разделителями и рамкой баннера.
+    Example:  ── PATCH ────────────────────────────────
+    Total visible width equals MENU_WIDTH so the right edge aligns with
+    menu dividers and the banner frame.
     """
     label = f" {title} "
     visible = len(label)
-    dashes = "─" * max(1, MENU_WIDTH - visible - 1)  # -1 под ведущий «─»
+    dashes = "─" * max(1, MENU_WIDTH - visible - 1)  # -1 for the leading dash
     line = color("─", COLOR_GRAY) + color(label, COLOR_CYAN, COLOR_BOLD) + color(dashes, COLOR_GRAY)
     print(f"  {line}")
 
 
 def print_menu_row(number, label, hint="", accent=COLOR_GREEN):
-    """Строка пункта меню.
-
-    Формат:    [1]  Apply Antigravity IDE patch      Apply / enable bypass
-    number — строка-номер (может быть пустой для разделителей-подсказок).
-    hint — короткое описание справа, рисуется приглушённым цветом.
-    accent — цвет метки номера.
-    """
+    """Render a numbered menu row with an optional dimmed right-hand hint."""
     num_part = color(f"[{number}]", accent, COLOR_BOLD) if number != "" else color("  ", COLOR_GRAY)
     label_part = color(label, COLOR_WHITE)
     left = f"  {num_part}  {label_part}"
@@ -239,12 +233,12 @@ def print_menu_row(number, label, hint="", accent=COLOR_GREEN):
 
 
 def print_menu_divider():
-    """Тонкий горизонтальный разделитель."""
+    """Render a thin horizontal menu divider."""
     print(f"  {color('─' * MENU_WIDTH, COLOR_GRAY)}")
 
 
 def print_menu_footer(note=""):
-    """Подвал под списком пунктов: тёмная линия и заметка."""
+    """Render a menu footer divider with an optional dimmed note."""
     print(f"  {color('─' * MENU_WIDTH, COLOR_GRAY)}")
     if note:
         print(f"  {color(note, COLOR_DIM)}")

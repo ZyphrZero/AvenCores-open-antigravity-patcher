@@ -61,7 +61,7 @@ def _ide_cache_dirs():
 
 
 def apply_patches(content, ag_version=None):
-    """Применяет патч isGoogleInternal для IDE из manager.py."""
+    """Apply the isGoogleInternal -> true auth patch to IDE main.js content."""
     results = []
     already = is_already_patched(content)
     matches = [m.group(0) for m in IDE_RE.finditer(content)]
@@ -88,7 +88,7 @@ def is_already_patched(content):
 
 
 def _make_backup(path, content):
-    """Сохраняет оригинал текущей версии, архивируя старый бэкап после обновления IDE."""
+    """Save the pristine file of the current version, archiving older backups after IDE updates."""
     backup = path + ".bak"
     if IDE_DONE in content:
         if not os.path.isfile(backup):
@@ -176,7 +176,7 @@ def do_patch(main_js_path, show_search_line=False, interactive=True):
         warn(f"Could not parse version string: {ver_str}")
         if not interactive or not confirmed("Proceed anyway?"):
             return False
-    # VersionStatus.OK — продолжаем без вопросов
+    # VersionStatus.OK — continue without prompting
 
     try:
         with open(main_js_path, "r", encoding="utf-8", newline="") as f:
@@ -202,7 +202,7 @@ def do_patch(main_js_path, show_search_line=False, interactive=True):
             handle_patch_failure()
         return False
 
-    # --- БЭКАП ---
+    # --- Backup ---
     backup_path = main_js_path + ".bak"
 
     if not current_is_patched:
@@ -288,7 +288,7 @@ def do_patch(main_js_path, show_search_line=False, interactive=True):
             handle_patch_failure()
         return False
 
-    # Очистка кэша скомпилированных JS файлов VS Code (CachedData / Code Cache)
+    # Clear compiled VS Code JS caches (CachedData / Code Cache)
     info("Clearing IDE compile caches...")
     for c in _ide_cache_dirs():
         try:

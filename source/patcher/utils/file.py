@@ -11,7 +11,7 @@ except ImportError:
 
 
 def file_hash(path):
-    """Возвращает SHA-256 файла или None при ошибке."""
+    """Return the SHA-256 hex digest of a file, or None on error."""
     try:
         h = hashlib.sha256()
         with open(path, "rb") as f:
@@ -96,11 +96,7 @@ def backup_json_file(path):
 
 
 def find_app_bundle(path):
-    """Поднимается вверх от path до первой директории, оканчивающейся на .app.
-
-    Используется только на macOS, чтобы определить корень .app-бандла
-    для переподписи после модификации main.js.
-    """
+    """Walk upward from path to locate the enclosing macOS .app bundle directory."""
     p = os.path.abspath(path)
     while p and p != os.path.dirname(p):
         if p.endswith(".app"):
@@ -110,23 +106,16 @@ def find_app_bundle(path):
 
 
 def remove_macos_immutable_flags(path):
-    """Снимает флаги uchg/schg с файла или директории на macOS.
+    """Clear uchg/schg immutable flags on a macOS file or directory before writing.
 
-    На macOS файлы внутри .app-бандлов могут иметь флаги immutable,
-    которые блокируют запись даже для root (Errno 1 Operation not
-    permitted при shutil.copy2 / создании бэкапа внутри бандла).
-    Вызывать перед попыткой записи в .app-бандл.
-
-    Возвращает True, если chflags отработал (или платформа не darwin).
+    Files inside .app bundles may carry immutable flags that block writes even
+    under root (Errno 1 Operation not permitted). Returns True on success or non-macOS.
     """
     import sys
     if sys.platform != "darwin":
         return True
     ok_flag = False
-    # -R работает и для одиночных файлов, и для директорий.
-    # Пробуем сначала связку nouchg,noschg, затем по отдельности
-    # (noschg без Recovery может не сняться — это нормально).
-    # Абсолютный путь /usr/bin/chflags: в frozen-сборках PATH может быть пустым.
+    # Use /usr/bin/chflags explicitly since PATH may be minimal in frozen builds.
     for args in (
         ["/usr/bin/chflags", "-R", "nouchg,noschg", path],
         ["/usr/bin/chflags", "-R", "nouchg", path],
@@ -148,13 +137,7 @@ def remove_macos_immutable_flags(path):
 
 
 def ensure_macos_writable(path):
-    """Готовит путь внутри .app-бандла к записи на macOS.
-
-    Снимает immutable-флаги с самого файла и с корня .app-бандла,
-    а также quarantine с бандла. Безопасен на других ОС (no-op).
-    Вызывать ПЕРЕД созданием бэкапа и ПЕРЕД атомарной заменой,
-    т.к. обе операции пишут внутрь бандла.
-    """
+    """Prepare a target inside a macOS .app bundle for backup or atomic replacement."""
     import sys
     if sys.platform != "darwin":
         return
@@ -173,11 +156,7 @@ def ensure_macos_writable(path):
 
 
 def remove_macos_quarantine(path):
-    """Снимает атрибут com.apple.quarantine с .app-бандла.
-
-    Используется встроенная утилита /usr/bin/xattr — дополнительные
-    Python-пакеты не нужны, работает и во frozen-сборках без os.*xattr API.
-    """
+    """Remove the com.apple.quarantine extended attribute via /usr/bin/xattr."""
     import sys
     if sys.platform != "darwin":
         return
@@ -193,14 +172,11 @@ def remove_macos_quarantine(path):
 
 
 def resign_macos_bundle(main_js_path):
-    """Переподписывает .app ad-hoc подписью после изменения main.js.
+    """Apply an ad-hoc code signature to the enclosing .app bundle on macOS.
 
-    На macOS любая модификация файла внутри подписанного .app-бандла
-    нарушает code signature. Electron-приложения с Hardened Runtime
-    после этого падают при запуске. codesign --force --sign - кладёт
-    ad-hoc подпись (без Developer ID), чего достаточно для локального
-    запуска. Дополнительно снимается атрибут com.apple.quarantine,
-    чтобы Gatekeeper не показывал предупреждение.
+    Modifying any file inside a signed .app invalidates its signature and causes
+    Hardened Runtime apps to fail on launch. Ad-hoc signing (`--sign -`) plus
+    quarantine removal restores local launchability.
     """
     import sys
     if sys.platform != "darwin":
@@ -210,7 +186,7 @@ def resign_macos_bundle(main_js_path):
 
     app_path = find_app_bundle(main_js_path)
     if not app_path:
-        # main.js лежит не внутри .app (например, portable-копия) — пропускаем
+        # Target is outside an .app bundle (e.g. standalone/portable directory)
         return
 
     info(f"Re-signing {os.path.basename(app_path)} (ad-hoc)...")
@@ -232,11 +208,10 @@ def resign_macos_bundle(main_js_path):
 
 
 def resign_macos_binary(path):
-    """Переподписывает Antigravity 2.0 бинарь ad-hoc подписью после его модификации.
+    """Apply an ad-hoc code signature to a standalone Mach-O binary on macOS.
 
-    На Apple Silicon macOS немедленно SIGKILL-ит процесс, если code signature
-    не совпадает с содержимым. codesign --force --sign - заменяет Developer ID
-    подпись на ad-hoc (signing identity «-»), чего достаточно для локального запуска.
+    Apple Silicon macOS immediately sends SIGKILL if a modified Mach-O binary's
+    code signature no longer matches its contents.
     """
     import sys
     if sys.platform != "darwin":

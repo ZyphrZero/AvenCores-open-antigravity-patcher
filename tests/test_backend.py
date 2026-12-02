@@ -190,6 +190,30 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(agy_mod.get_status(str(arm_bin))[0], "patched")
             self.assertEqual(len(arm_bin.read_bytes()), len(CLI_ARM64_1522))
 
+    def test_agy_embedded_server_gate_and_pe_authenticode_detection(self):
+        with tempfile.TemporaryDirectory() as temp:
+            # BACKEND contains both MANAGER_GATE_X64 (embedded PersonalAuthValidator) and CLI_GATE_X64
+            combo = Path(temp) / "agy_full.exe"
+            combo.write_bytes(BACKEND)
+            self.assertEqual(agy_mod.get_status(str(combo))[0], "unpatched")
+            with contextlib.redirect_stdout(io.StringIO()), patch.object(
+                agy_mod, "_copy_to_user_bin", return_value=None
+            ):
+                agy_mod.do_patch_agy(str(combo))
+            self.assertEqual(agy_mod.get_status(str(combo))[0], "patched")
+            self.assertEqual(transform_backend(combo.read_bytes())[1], "patched")
+
+        # Verify PE64 SecurityDir (Authenticode) detection
+        pe = bytearray(0x200)
+        pe[:2] = b"MZ"
+        pe[0x3C:0x40] = (0x80).to_bytes(4, "little")
+        pe[0x80:0x84] = b"PE\x00\x00"
+        pe[0x98:0x9A] = (0x20B).to_bytes(2, "little")  # PE32+
+        self.assertFalse(agy_mod._has_pe_authenticode(bytes(pe)))
+        sec_off = 0x98 + 112 + 4 * 8
+        pe[sec_off:sec_off + 8] = (0x1000).to_bytes(4, "little") + (0x400).to_bytes(4, "little")
+        self.assertTrue(agy_mod._has_pe_authenticode(bytes(pe)))
+
 
 if __name__ == "__main__":
     unittest.main()

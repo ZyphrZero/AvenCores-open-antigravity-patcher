@@ -46,9 +46,8 @@ if __name__ == "__main__":
         print("\n  [i] Exiting...")
         sys.exit(0)
     except (PermissionError, OSError) as e:
-        # Страховка от необработанного traceback как на скриншоте
-        # (бэкап language_server.agybak -> Errno 1 Operation not permitted):
-        # вместо "Failed to execute script 'main'" показываем понятную подсказку.
+        # Guard against unhandled filesystem tracebacks (e.g. macOS Errno 1 Operation not permitted
+        # inside Antigravity.app) and show an actionable recovery hint instead.
         print(f"\n  [!] Filesystem error: {e}")
         import sys as _sys
 

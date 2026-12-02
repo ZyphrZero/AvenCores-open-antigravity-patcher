@@ -4,13 +4,12 @@ import shutil
 
 
 def clean_path(raw_path):
-    """Убирает кавычки/пробелы по краям — как ide/discovery.clean_path."""
+    """Strip surrounding quotes and whitespace from a user-supplied path."""
     return raw_path.strip().strip('"').strip("'")
 
 
 def _dedup_newest(paths):
-    """Дедуплицирует реальные пути и сортирует по mtime (новейший первым).
-    Аналог _dedup_newest из patch.py."""
+    """Deduplicate existing paths by canonical realpath and sort newest first by mtime."""
     seen = set()
     out = []
     existing = {p for p in paths if p and os.path.exists(p)}
@@ -23,7 +22,7 @@ def _dedup_newest(paths):
 
 
 def _win_candidate_dirs():
-    """Корни поиска agy.exe на Windows: env-переменные + scoop + Programs."""
+    """Candidate root directories for agy.exe on Windows (standard env dirs + Programs + Scoop)."""
     out = []
     for var in ("LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
                 "ProgramData", "APPDATA"):
@@ -44,7 +43,7 @@ def _win_candidate_dirs():
 
 
 def _posix_candidate_dirs():
-    """Каталоги поиска бинаря agy на POSIX."""
+    """Candidate directories for the agy binary on POSIX systems."""
     from patcher.utils.file import get_posix_invoking_user_home
     user_home = get_posix_invoking_user_home()
     out = ["/usr/local/bin", "/usr/bin", "/opt/antigravity/bin", "/opt/antigravity"]
@@ -61,7 +60,7 @@ def _win_find():
     cands = []
     w = shutil.which("agy")
     if w:
-        # which() возвращает upper-case .EXE из PATHEXT; нормализуем для dedup/вывода
+        # Normalize uppercase .EXE from PATHEXT for consistent deduplication and display
         base, ext = os.path.splitext(w)
         cands.append(base + ext.lower())
     for root in _win_candidate_dirs():
@@ -85,8 +84,8 @@ def _posix_find():
 
 
 def find_agy_binary():
-    """Возвращает путь к бинарю agy (agy.exe на Windows, agy на POSIX) или ''.
-    Discovery location-agnostic: PATH + стандартные каталоги + scoop."""
+    """Return the path to the agy binary (agy.exe on Windows, agy on POSIX) or ''.
+    Searches PATH, standard install directories, and Scoop."""
     try:
         hits = _win_find() if os.name == "nt" else _posix_find()
     except Exception:
@@ -95,9 +94,8 @@ def find_agy_binary():
 
 
 def resolve_agy_path(raw_path):
-    """Разрешает пользовательский путь к бинарию agy.
-    Возвращает валидный путь или ''. Файл agy/agy.exe принимается напрямую;
-    каталог — ищется внутри через find_agy_binary-подобные globs."""
+    """Resolve a user-supplied path to the agy binary or '' if not found.
+    Accepts an explicit file path or searches inside a provided directory."""
     if not raw_path:
         return ""
     cleaned = clean_path(raw_path)
@@ -109,11 +107,11 @@ def resolve_agy_path(raw_path):
         name = os.path.basename(resolved).lower()
         if name in ("agy", "agy.exe"):
             return resolved
-        # Произвольный файл — принимаем как есть (пользователь лучше знает)
+        # Accept an explicit custom binary path provided by the user
         return resolved
 
     if os.path.isdir(resolved):
-        # Поиск внутри указанного каталога (включая bin/ и scoop-подобные version/)
+        # Search inside the specified directory (including bin/ and Scoop version subdirs)
         patterns = (["agy.exe", os.path.join("bin", "agy.exe")] if os.name == "nt"
                     else ["agy", os.path.join("bin", "agy")])
         hits = []

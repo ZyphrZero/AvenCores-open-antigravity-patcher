@@ -188,6 +188,7 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 - **ARM64**：
   - 覆盖旧版 `w1`、CLI 1.2.7+ 内联 `w2`（`mov w2, #1` / `22 00 80 52`）、辅助函数 `w4`（`mov w4, #1` / `24 00 80 52`）及 **CLI 1.5.22+** 重编译后的 `w8`（`mov w8, #1` / `28 00 80 52`）；
   - `CLI_GATE_ELIG_ERR_ARM64`（CLI 1.5.x+ `(*AuthStatus).EligibilityError`）：在函数入口写入 `mov x0, xzr; mov x1, xzr; ret`（`e0 03 1f aa e1 03 1f aa c0 03 5f d6`），与 x86-64 保持完全对等。
+- **内嵌 `language_server` 联动与数字签名说明**：若单体 `agy` 二进制内嵌了 `authclient.(*PersonalAuthValidator).Validate`（`1.5.21` / `1.5.22` 全平台均含），补丁会同步将其置为 `hasValidAuth=true`，覆盖 `agy remote-control`（Hub / 浏览器视图）与 `agy acp` 服务链路。注意官方 Windows 版 `agy.exe` 附带 `Google LLC` Authenticode 签名，修补后原数字签名失效（若系统启用了强制签名的 Smart App Control / AppLocker 策略，可通过 `.agybak` 还原）。
 - **半补丁保护与安全校验**：旧版单门控补丁过的二进制会被识别为 `partial`，重打补丁时仅补齐缺失门控并**保留原始纯净 `.agybak`**；通过 **RESTORE → `7`** 从 `.agybak` 还原。可使用 `test-agy/test_cli_releases.py` 对官方最新 CLI 全平台发布包进行回归校验。
 
 ### 4. Google Antigravity VS Code 扩展

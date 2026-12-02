@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
-"""Совместимость agy-гейтов патчера с официальными билдами Antigravity CLI.
+"""Compatibility test suite for agy binary gates against official Antigravity CLI releases.
 
-Скачивает ВСЕ архивы последнего релиза
-https://github.com/google-antigravity/antigravity-cli/releases
-(или тега из AGY_RELEASE_TAG), распаковывает CLI-бинари (antigravity[.exe])
-и проверяет:
-  1. сигнатуры патчера находятся (статус не "unknown");
-  2. свежий официальный бинарь имеет статус "unpatched";
-  3. полный цикл patch -> "patched" -> restore -> "unpatched" на временной
-     копии (скачанные оригиналы не модифицируются).
+Downloads all release archives from https://github.com/google-antigravity/antigravity-cli/releases
+(or the tag specified in AGY_RELEASE_TAG), extracts the CLI binaries (antigravity[.exe]),
+and verifies:
+  1. all expected gate signatures match (status is not "unknown");
+  2. each fresh official binary reports status "unpatched";
+  3. full patch -> "patched" -> restore -> "unpatched" round-trip on a temporary copy
+     (downloaded originals are never modified).
 
-Только стандартная библиотека Python.
+Uses the Python standard library only.
 
-Запуск из корня репозитория:
+Run from the repository root:
     python test-agy/test_cli_releases.py
     python -m unittest discover -s test-agy -v
 
-Переменные окружения:
-    AGY_RELEASE_TAG - проверить конкретный тег вместо latest (например 1.2.7)
-    AGY_TEST_CACHE  - каталог для кэширования скачанных архивов между запусками
-    GITHUB_TOKEN    - токен для повышения лимита GitHub API (при rate limit)
+Environment variables:
+    AGY_RELEASE_TAG - test a specific release tag instead of latest (e.g. 1.5.22)
+    AGY_TEST_CACHE  - directory to cache downloaded archives across runs (~700 MB for 8 archives)
+    GITHUB_TOKEN    - optional GitHub API token to avoid anonymous rate limits
 """
 import hashlib
 import json
@@ -36,8 +35,8 @@ import zipfile
 REPO = "google-antigravity/antigravity-cli"
 API_BASE = "https://api.github.com/repos/%s/releases" % REPO
 RELEASES_PAGE = "https://github.com/%s/releases" % REPO
-# Имена CLI-бинаря в архивах (официальные архивы содержат `antigravity[.exe]`,
-# установленные копии/расширение VS Code также используют `agy[.exe]`).
+# CLI binary filenames inside archives (official archives ship `antigravity[.exe]`,
+# while installed copies and the VS Code extension also use `agy[.exe]`).
 BINARY_NAMES = ("agy", "agy.exe", "antigravity", "antigravity.exe")
 USER_AGENT = "open-antigravity-patcher-compat-test"
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".zip")
@@ -61,7 +60,7 @@ def _request_json(url):
 
 
 def _download(url, dest, expected_size=None, attempts=3):
-    """Скачать файл с повторами при сетевых сбоях."""
+    """Download a file with retry on transient network failures."""
     error = None
     for _ in range(attempts):
         try:
@@ -102,7 +101,7 @@ def _safe_extract_tar(archive, dest):
         try:
             tf.extractall(dest, filter="data")
         except TypeError:
-            tf.extractall(dest)  # Python < 3.12 без параметра filter
+            tf.extractall(dest)  # Python < 3.12 lacks the filter argument
 
 
 def _safe_extract_zip(archive, dest):
@@ -206,7 +205,7 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                          "archives without CLI binary: %s" % self.problems)
 
     def test_signatures_known_and_unpatched(self):
-        """Каждый официальный бинарь детектится гейтами как unpatched."""
+        """Every fresh official binary is detected as unpatched."""
         for asset, path in self.cases:
             with self.subTest(asset=asset):
                 status, _gate = agy.get_status(path)
@@ -224,8 +223,17 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
         if tuple(ver_parts) < (1, 5, 21):
             self.skipTest("modern EligibilityError / rcx / w8 gates apply to >= 1.5.21")
 
-        x64_gates = [agy.CLI_GATE_X64, agy.CLI_GATE_X64_RCX, agy.CLI_GATE_ELIG_ERR_X64]
-        arm_gates = [agy.CLI_GATE_ARM64_W2, agy.CLI_GATE_ELIG_ERR_ARM64]
+        x64_gates = [
+            agy.CLI_GATE_X64,
+            agy.CLI_GATE_X64_RCX,
+            agy.CLI_GATE_ELIG_ERR_X64,
+            agy.CLI_EMBEDDED_AUTH_X64,
+        ]
+        arm_gates = [
+            agy.CLI_GATE_ARM64_W2,
+            agy.CLI_GATE_ELIG_ERR_ARM64,
+            agy.CLI_EMBEDDED_AUTH_ARM64,
+        ]
         if tuple(ver_parts) >= (1, 5, 22):
             arm_gates.append(agy.CLI_GATE_ARM64_W8)
 
@@ -252,7 +260,7 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                         gate.find(data)
 
     def test_patch_roundtrip_on_copies(self):
-        """Patch -> patched -> restore -> unpatched на временных копиях."""
+        """Verify patch -> patched -> restore -> unpatched round-trip on temporary copies."""
         for asset, path in self.cases:
             with self.subTest(asset=asset):
                 with open(path, "rb") as f:
@@ -264,7 +272,7 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                     with open(copy_path, "wb") as f:
                         f.write(original)
 
-                    # Применяем все гейты так же, как do_patch_agy.
+                    # Apply all mandatory and optional gates identically to do_patch_agy.
                     patches = []
                     data = bytearray(original)
                     for gate_obj, label in agy.ALL_GATES:
@@ -279,6 +287,16 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                                     % (asset, gate.desc, asset))
                             for off in offsets:
                                 patches.append((off, gate))
+                    for gate_obj, _label in getattr(agy, "OPTIONAL_GATES", ()):
+                        try:
+                            opt_matches = gate_obj.resolve_all(data)
+                        except LookupError:
+                            continue
+                        for kind, offsets, gate in opt_matches:
+                            with self.subTest(asset=asset, gate=gate.desc):
+                                self.assertEqual(kind, "unpatched")
+                            for off in offsets:
+                                patches.append((off, gate))
                     self.assertTrue(patches, "no patches collected for %s" % asset)
 
                     patched = apply_patches_to_data(bytearray(original), patches)
@@ -290,7 +308,7 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                         agy.get_status(copy_path)[0], "patched",
                         "patched binary not detected for %s" % asset)
 
-                    # Откат побайтово в оригинал.
+                    # Restore byte-for-byte back to original.
                     with open(copy_path, "wb") as f:
                         f.write(original)
                     with open(copy_path, "rb") as f:

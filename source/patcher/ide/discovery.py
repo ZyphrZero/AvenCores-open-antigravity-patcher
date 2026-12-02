@@ -22,29 +22,29 @@ def clean_path(raw_path):
 
 
 def find_portable_candidates(search_type="ide"):
-    """Ищет портативные версии в пользовательских папках и на других дисках."""
+    """Search for portable Antigravity installations across user folders and secondary drives."""
     roots = []
 
-    # 1. Получаем домашнюю папку пользователя
+    # 1. Resolve invoking user's home directory
     home = ""
     if sys.platform != "win32":
         home = get_posix_invoking_user_home()
     if not home:
         home = os.path.expanduser("~")
 
-    # Добавляем специфичные папки пользователя (включая русские локализации и нижний регистр)
+    # Add common user subdirectories
     if home and os.path.isdir(home):
         standard_subs = [
-            "Downloads", "Загрузки", "downloads", "загрузки",
-            "Desktop", "Рабочий стол", "desktop", "рабочий стол",
-            "Documents", "Документы", "documents", "документы"
+            "Downloads", "downloads",
+            "Desktop", "desktop",
+            "Documents", "documents",
         ]
         for sub in standard_subs:
             p = os.path.join(home, sub)
             if os.path.isdir(p):
                 roots.append(p)
 
-    # 2. На Linux просим систему дать точные пути через xdg-user-dir
+    # 2. On Linux, query localized user directories via xdg-user-dir
     if sys.platform != "win32" and os.name == "posix":
         sudo_user = os.environ.get("SUDO_USER")
         for folder_type in ["DOWNLOAD", "DESKTOP", "DOCUMENTS"]:
@@ -60,12 +60,12 @@ def find_portable_candidates(search_type="ide"):
             except Exception:
                 pass
 
-    # 3. Текущая директория запуска
+    # 3. Current working directory
     cwd = os.getcwd()
     if cwd and os.path.isdir(cwd):
         roots.append(cwd)
 
-    # 4. Корни других дисков для Windows
+    # 4. Non-system drive roots on Windows
     if os.name == "nt":
         for letter in string.ascii_uppercase:
             if letter == "C":
@@ -74,11 +74,11 @@ def find_portable_candidates(search_type="ide"):
             if os.path.exists(drive):
                 roots.append(drive)
 
-    # 5. Домашняя папка целиком (как крайний вариант в самом конце)
+    # 5. Full home directory as final fallback
     if home and os.path.isdir(home):
         roots.append(home)
 
-    # Убираем дубликаты, сохраняя порядок приоритетности
+    # Deduplicate while preserving priority order
     seen = set()
     unique_roots = []
     for r in roots:
@@ -92,7 +92,7 @@ def find_portable_candidates(search_type="ide"):
     visited_dirs = 0
     max_dirs = 1500
 
-    # Исключаем тяжелые/системные папки (предвычисляем множество имён в нижнем регистре)
+    # Prune heavy or system directories (precompute lowercase names)
     prune_dirs = {
         ".git", "node_modules", "AppData", "Application Data", "Library",
         "System Volume Information", "$RECYCLE.BIN", "Windows", "Program Files",
@@ -109,10 +109,10 @@ def find_portable_candidates(search_type="ide"):
             if visited_dirs > max_dirs:
                 return candidates
 
-            # Фильтруем dirnames на месте
+            # Prune excluded and hidden directories in place
             dirnames[:] = [d for d in dirnames if d.lower() not in prune_lower and not d.startswith('.')]
 
-            # Вычисляем глубину относительно корня поиска
+            # Limit traversal depth relative to each search root
             try:
                 rel = os.path.relpath(dirpath, root)
                 if rel == ".":
@@ -123,14 +123,12 @@ def find_portable_candidates(search_type="ide"):
                 depth = 999
 
             if depth >= 3:
-                dirnames[:] = []  # Не спускаемся глубже
+                dirnames[:] = []
 
-            # Проверяем, подходит ли папка под критерий эвристики
             is_match = "antigravity" in dirpath.lower() or dirpath == root
 
             if is_match:
                 if search_type == "ide":
-                    # Ищем признаки Antigravity IDE
                     for sub in [
                         os.path.join("resources", "app", "out", "main.js"),
                         os.path.join("resources", "app", "main.js"),
@@ -147,7 +145,6 @@ def find_portable_candidates(search_type="ide"):
                                     print(f"  [+] Found portable {label} at: {dirpath}")
                                 break
                 elif search_type == "antigravity":
-                    # Ищем признаки Antigravity
                     if os.path.exists(os.path.join(dirpath, "resources", "app.asar")) or \
                        os.path.exists(os.path.join(dirpath, "resources", "app1.asar")):
                         if dirpath not in candidates:
@@ -165,7 +162,7 @@ def find_install_root():
     candidates = []
 
     if sys.platform == "darwin":
-        # На macOS приложение — .app-бандл, main.js лежит внутри Contents/Resources/app
+        # On macOS, main.js lives inside the .app bundle under Contents/Resources/app
         mac_candidates = [
             "/Applications/Antigravity IDE.app",
             os.path.expanduser("~/Applications/Antigravity IDE.app"),
@@ -226,7 +223,7 @@ def find_install_root():
 
 
 def find_main_js(root):
-    # macOS: пользователь может передать путь к .app-бандлу напрямую
+    # macOS: allow passing the .app bundle directory directly
     if sys.platform == "darwin" and root.lower().endswith(".app") and os.path.isdir(root):
         root = os.path.join(root, "Contents", "Resources", "app")
 
@@ -243,12 +240,12 @@ def find_main_js(root):
 
 
 def get_ag_version(main_js_path):
-    """Читает версию Antigravity IDE из product.json выбранной установки,
-    реестра Windows, Info.plist на macOS или пакетных менеджеров / package.json на Linux.
-    Возвращает (version_str, is_pkg_mgr).
+    """Read the Antigravity IDE version from the target installation's product.json,
+    falling back to Windows Registry, macOS Info.plist, or Linux dpkg/rpm/package.json.
+    Returns (version_str, is_pkg_mgr).
     """
-    # product.json.ideVersion хранит точную версию выбранной установки IDE (включая portable),
-    # тогда как package.json содержит базовую версию VS Code (например 1.107.0).
+    # product.json.ideVersion holds the exact IDE build version (including portable copies),
+    # whereas package.json holds the upstream VS Code base version (e.g. 1.107.0).
     parent = os.path.dirname(os.path.abspath(main_js_path))
     for directory in (parent, os.path.dirname(parent)):
         try:
@@ -259,9 +256,9 @@ def get_ag_version(main_js_path):
         except (OSError, ValueError, AttributeError):
             pass
 
-    # macOS: читаем версию из Info.plist
+    # macOS: read version from Info.plist
     if sys.platform == "darwin":
-        # Ищем .app-бандл, поднимаясь от main.js
+        # Walk upward from main.js to find the enclosing .app bundle
         app_path = ""
         p = os.path.dirname(main_js_path)
         while p and p != os.path.dirname(p):
@@ -303,7 +300,7 @@ def get_ag_version(main_js_path):
         return None, False
 
     if os.name == "posix":
-        # Пробуем менеджеры пакетов (apt, rpm) с разными именами
+        # Query system package managers (apt/dpkg, rpm) across common package names
         pkg_names = ["antigravity-ide", "antigravity-ide-bin", "antigravity-ide-custom"]
 
         # dpkg-query (Debian/Ubuntu)
@@ -369,9 +366,8 @@ def get_ag_version(main_js_path):
 
 
 def check_ag_version(main_js_path):
-    """
-    Проверяет версию Antigravity IDE.
-    Возвращает (VersionStatus, detected_version_str | None).
+    """Validate the detected Antigravity IDE version.
+    Returns (VersionStatus, detected_version_str | None).
     """
     ver_str, is_pkg_mgr = get_ag_version(main_js_path)
 
@@ -381,10 +377,9 @@ def check_ag_version(main_js_path):
     try:
         detected = Version(ver_str)
 
-        # Минимальная версия зависит от платформы:
-        # - macOS: 1.107.0 (кастомные билды через Homebrew/DMG)
-        # - Linux без пакетного менеджера: 1.107.0 (кастомные билды)
-        # - Иначе: MIN_AG_VERSION (из реестра Windows или пакетного менеджера)
+        # Minimum version depends on how the version string was sourced:
+        # - macOS / Linux fallback to package.json reports the VS Code base version (1.107.0+)
+        # - product.json / Windows Registry / dpkg / rpm report the IDE version (MIN_AG_VERSION)
         min_ver_str = MIN_AG_VERSION
         if sys.platform == "darwin" and not is_pkg_mgr:
             min_ver_str = "1.107.0"
@@ -416,7 +411,7 @@ def resolve_target_path(raw_path):
     expanded = os.path.expandvars(os.path.expanduser(cleaned))
     resolved = os.path.abspath(expanded)
     
-    # Если указана директория, пробуем найти в ней main.js
+    # If a directory was provided, look for main.js inside it
     if os.path.isdir(resolved):
         found = find_main_js(resolved)
         return found if found else resolved

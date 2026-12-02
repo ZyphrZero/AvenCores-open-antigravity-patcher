@@ -36,8 +36,8 @@ BAK_EXT = ".agybak"
 
 
 # ----------------------------------------------------------------------- Gate --
-# Байт-сигнатурный патчинг машинного кода Go-бинаря agy/agy.exe.
-# Сигнатуры используют re.S, чтобы '.' захватывала также displacement-байт 0x0a.
+# Machine-code byte-signature patching for Go binaries (agy / agy.exe).
+# Signatures compile with re.S so '.' also matches displacement byte 0x0a.
 def _find_anchored(data, regex, anchor, offset):
     """Fast C-level substring pre-filter + O(1) anchored regex verification.
     Mathematically equivalent to [m.start() + offset for m in regex.finditer(data)]
@@ -83,6 +83,28 @@ def _detect_binary_arch(data):
     return None
 
 
+def _has_pe_authenticode(data):
+    """Return True if data is a Windows PE image carrying a non-empty Authenticode SecurityDir."""
+    if len(data) < 0x100 or data[:2] != b"MZ":
+        return False
+    try:
+        pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+        if pe_off < 0 or pe_off + 24 > len(data) or data[pe_off:pe_off + 4] != b"PE\x00\x00":
+            return False
+        opt_off = pe_off + 24
+        magic = struct.unpack_from("<H", data, opt_off)[0]
+        if magic not in (0x10B, 0x20B):
+            return False
+        # DataDirectory[4] = IMAGE_DIRECTORY_ENTRY_SECURITY
+        sec_dd_off = opt_off + (112 if magic == 0x20B else 96) + 4 * 8
+        if sec_dd_off + 8 > len(data):
+            return False
+        sec_rva, sec_size = struct.unpack_from("<II", data, sec_dd_off)
+        return sec_rva > 0 and sec_size > 0
+    except Exception:
+        return False
+
+
 class Gate:
     def __init__(self, sig, patched, fix, offset=0, desc="", sig_anchor=None, arch=None):
         self.sig = re.compile(sig, re.S)
@@ -94,10 +116,9 @@ class Gate:
         self.arch = arch
 
     def find(self, data):
-        """('patched'|'unpatched', [file offsets to write at]).
-        LookupError, если сигнатура отсутствует (неизвестный билд).
-        Несколько unpatched-вхождений допустимы — патчим все (Go может
-        компилировать одну функцию в нескольких экземплярах)."""
+        """Return ('patched' | 'unpatched', [file offsets to write at]).
+        Raises LookupError if neither signature is present (unsupported build).
+        Multiple occurrences are allowed and all are patched."""
         if self.sig_anchor is not None:
             patched_offsets = _find_anchored(data, self.patched, self.fix, self.offset)
             if patched_offsets:
@@ -120,7 +141,7 @@ class Gate:
         return kind, offsets, self
 
     def resolve_all(self, data):
-        """[(kind, [write-offsets], concrete-gate)] — из одного элемента для Gate."""
+        """Return [(kind, [write-offsets], concrete-gate)] as a single-element list."""
         return [self.resolve(data)]
 
 
@@ -138,8 +159,8 @@ class MultiGate:
         self.desc = desc
 
     def resolve_all(self, data):
-        """All matching sub-gates as [(kind, [write-offsets], concrete-gate)].
-        LookupError, если ни одна сигнатура не подошла (неизвестный билд)."""
+        """Return all matching sub-gates as [(kind, [write-offsets], concrete-gate)].
+        Raises LookupError if no sub-gate signature matched."""
         detected_arch = _detect_binary_arch(data)
         matches = []
         err = None
@@ -156,12 +177,11 @@ class MultiGate:
 
 
 # ---------------------------------------------------------------------------
-# Gate 1: CLI eligibility screen (единственный гейт начальной проверки).
-# x64:
-#   test rax,rax ; je eligible ; cmp byte[rax+8],0 ; jne eligible ; call failure_builder
-# Repeating the non-null test keeps ZF=0, so jne always selects eligible.
-# Сигнатура ограничена 16-байтным ядром проверки: хвост (call + register spills)
-# варьируется между сборками, поэтому в паттерн не включается.
+# Gate 1: CLI eligibility checks (cli/backend).
+# x64 (IneligibilityFromResult):
+#   test rax,rax ; je eligible ; cmp byte[rax+8],0 ; jne eligible
+# Repeating the non-null test keeps ZF=0 so jne always takes the eligible branch.
+# Pattern is restricted to the 16-byte check core since trailing call/spills vary.
 CLI_GATE_X64 = Gate(
     rb"\x48\x85\xc0\x0f\x84....\x80\x78\x08\x00\x0f\x85....",
     rb"\x48\x85\xc0\x0f\x84....\x48\x85\xc0\x90\x0f\x85....",
@@ -171,11 +191,10 @@ CLI_GATE_X64 = Gate(
     sig_anchor=b"\x80\x78\x08\x00",
     arch="x64",
 )
-# x64 (CLI 1.5.x+, инлайн-проверка в handleAuthResult.func1 — аналог arm64 w2):
+# x64 (CLI 1.5.x+, inline check in handleAuthResult.func1 — x64 counterpart of arm64 w2):
 #   test rcx,rcx ; je eligible ; cmp byte[rcx+8],0 ; jne eligible ; mov rax,rcx
-# В 1.5.x вызывающий handleAuthResult.func1 держит *AuthResult в rcx и проверяет
-# byte[rcx+8] перед вызовом IneligibilityFromResult; повтор test rcx,rcx сохраняет
-# ZF=0, заставляя jne сразу переходить в ветку eligible.
+# After transient-error retry refactoring in 1.5.21+, Go keeps *AuthResult in rcx
+# in the outer caller closure; repeating test rcx,rcx keeps ZF=0 so jne selects eligible.
 CLI_GATE_X64_RCX = Gate(
     rb"\x48\x85\xc9\x0f\x84....\x80\x79\x08\x00\x0f\x85....\x48\x89\xc8",
     rb"\x48\x85\xc9\x0f\x84....\x48\x85\xc9\x90\x0f\x85....\x48\x89\xc8",
@@ -185,11 +204,11 @@ CLI_GATE_X64_RCX = Gate(
     sig_anchor=b"\x80\x79\x08\x00",
     arch="x64",
 )
-# x64 (CLI 1.5.x+): вход (*AuthStatus).EligibilityError -> return nil (RAX=0, RBX=0):
+# x64 (CLI 1.5.x+): (*AuthStatus).EligibilityError entry -> return nil (RAX=0, RBX=0):
 #   xor eax,eax ; xor ebx,ebx ; ret
-# Покрывает все локальные точки ожидания/UI (waitForEligibility, userInputLoop,
-# initAuth.func1, printmode.waitForEligibility, classifyModels). Сигнатура даёт
-# ровно одно совпадение в linux (glibc/musl), macOS и Windows x64 1.5.21/1.5.22+.
+# Covers all local wait/UI paths (waitForEligibility, userInputLoop, initAuth.func1,
+# printmode.waitForEligibility, classifyModels). Matches uniquely across Linux
+# (glibc/musl), macOS, and Windows x64 builds.
 CLI_GATE_ELIG_ERR_X64 = Gate(
     rb"\x49\x3b\x66\x10\x0f\x86....\x55\x48\x89\xe5\x48\x83\xec\x68"
     rb"\x48\x85\xc0\x0f\x84....\x48\x8b\x48\x30\x90?\x48\x85\xc9\x0f\x84....",
@@ -202,13 +221,9 @@ CLI_GATE_ELIG_ERR_X64 = Gate(
     arch="x64",
 )
 CLI_GATE_ELIG_ERR_X64_1521 = CLI_GATE_ELIG_ERR_X64
-# arm64:
-#   cbnz x1,error ; cbz x0,eligible ; ldrb w1,[x0,#8] ; tbnz w1,#0,eligible
-#   bl failure_builder + spills.
-# Loading 1 instead makes tbnz always select eligible.
-# Единый строгий гейт покрывает оба известных хвоста:
-#   - классика: x0/x1/x2 -> [sp,#0x90]/[sp,#0x60]/[sp,#0x80]
-#   - macOS-билд: x0/x1/x2/x3 -> [sp,#0x98]/[sp,#0x60]/[sp,#0x88]/[sp,#0x58]
+# arm64 (legacy < 1.2.7):
+#   cbnz x1,error ; cbz x0,eligible ; ldrb w1,[x0,#8] ; tbnz w1,#0,eligible ; bl + spills.
+# Loading 1 into w1 makes tbnz always jump to eligible. Covers both Linux and macOS spill layouts.
 CLI_GATE_ARM64 = Gate(
     rb"...\xb5...\xb4\x01\x20\x40\x39[\x01\x21\x41\x61\x81\xa1\xc1\xe1].[\x00-\x07]\x37"
     rb"...[\x94-\x97](?:\xe0\x4b\x00\xf9\xe1\x33\x00\xf9\xe2\x43\x00\xf9"
@@ -222,14 +237,8 @@ CLI_GATE_ARM64 = Gate(
     sig_anchor=b"\x01\x20\x40\x39",
     arch="arm64",
 )
-# arm64 (CLI 1.2.7+): проверка перекомпилирована — внешний cbnz исчез,
-# флаг читается в w4, а за tbnz идёт ldp вместо bl+spills:
-#   cbz x0,eligible ; ldrb w4,[x0,#8] ; tbnz w4,#0,eligible
-#   ldp x4,x5,[x0,#0x48] ...
-# mov w4,#1 заставляет существующий tbnz всегда выбирать ветку eligible.
-# Отдельный гейт: фикс зависит от регистра (w4, не w1), в один паттерн
-# со старым не объединяется. Сигнатура строгая: ровно одно вхождение
-# в linux/mac/windows arm64-билдрах 1.2.7 (проверено тестом test_cli_releases).
+# arm64 (CLI 1.2.7 - 1.5.21): helper check inside IneligibilityFromResult using w4:
+#   cbz x0,eligible ; ldrb w4,[x0,#8] ; tbnz w4,#0,eligible ; ldp x4,x5,[x0,#0x48]
 CLI_GATE_ARM64_W4 = Gate(
     rb"[\x00\x20\x40\x60\x80\xa0\xc0\xe0]..\xb4\x04\x20\x40\x39"
     rb"[\x04\x24\x44\x64\x84\xa4\xc4\xe4].[\x00-\x07]\x37\x04\x94\x44\xa9",
@@ -241,12 +250,8 @@ CLI_GATE_ARM64_W4 = Gate(
     sig_anchor=b"\x04\x20\x40\x39",
     arch="arm64",
 )
-# arm64 (CLI 1.2.7+, инлайн-проверка в функции экрана) — главный гейт экрана,
-# без него экран "Eligibility check failed:" выживает даже с пропатченным w4:
-#   cbnz x1,? ; cbz x0,eligible ; ldrb w2,[x0,#8] ; tbnz w2,#0,eligible
-#   bl check_helper ...
-# mov w2,#1 заставляет tbnz сразу уходить в eligible, не вызывая хелпер.
-# Сигнатура строгая: ровно одно вхождение в linux/mac/windows arm64 1.2.7.
+# arm64 (CLI 1.2.7+, outer inline check in handleAuthResult.func1):
+#   cbnz x1,? ; cbz x0,eligible ; ldrb w2,[x0,#8] ; tbnz w2,#0,eligible ; bl helper
 CLI_GATE_ARM64_W2 = Gate(
     rb"[\x01\x21\x41\x61\x81\xa1\xc1\xe1]..\xb5[\x00\x20\x40\x60\x80\xa0\xc0\xe0]..\xb4"
     rb"\x02\x20\x40\x39[\x02\x22\x42\x62\x82\xa2\xc2\xe2].[\x00-\x07]\x37...[\x94-\x97]",
@@ -258,7 +263,7 @@ CLI_GATE_ARM64_W2 = Gate(
     sig_anchor=b"\x02\x20\x40\x39",
     arch="arm64",
 )
-# arm64 (CLI 1.5.22+): хелпер IneligibilityFromResult перекомпилирован с w4 на w8:
+# arm64 (CLI 1.5.22+): IneligibilityFromResult recompiled from w4 to w8:
 #   cbz x0,eligible ; ldrb w8,[x0,#8] ; tbnz w8,#0,eligible ; ldp x8,x9,[x0,#0x48]
 CLI_GATE_ARM64_W8 = Gate(
     rb"[\x00\x20\x40\x60\x80\xa0\xc0\xe0]..\xb4\x08\x20\x40\x39"
@@ -271,9 +276,8 @@ CLI_GATE_ARM64_W8 = Gate(
     sig_anchor=b"\x08\x20\x40\x39",
     arch="arm64",
 )
-# arm64 (CLI 1.5.x+): вход (*AuthStatus).EligibilityError -> return nil (X0=0, X1=0):
+# arm64 (CLI 1.5.x+): (*AuthStatus).EligibilityError entry -> return nil (X0=0, X1=0):
 #   mov x0, xzr ; mov x1, xzr ; ret
-# Ровно одно совпадение в linux (glibc/musl), macOS и Windows arm64 1.5.22+.
 CLI_GATE_ELIG_ERR_ARM64 = Gate(
     rb"\x90\x0b\x40\xf9\xff\x63\x30\xeb...\x54"
     rb"\xfe\x0f\x18\xf8\xfd\x83\x1f\xf8\xfd\x23\x00\xd1"
@@ -286,6 +290,32 @@ CLI_GATE_ELIG_ERR_ARM64 = Gate(
     desc="eligibility error nil (arm64)",
     sig_anchor=b"\x90\x0b\x40\xf9\xff\x63\x30\xeb",
     arch="arm64",
+)
+
+# Gate 2 (optional when present): embedded language_server (*PersonalAuthValidator).Validate
+# inside monolithic agy binaries, used by `agy remote-control` Hub/browser view and `agy acp`.
+CLI_EMBEDDED_AUTH_X64 = Gate(
+    rb"\x80\x78\x08\x00\x74.\x48\x8b.\x24.\x48\x89.\x60",
+    rb"\xc6\x40\x08\x01\x90\x90\x48\x8b.\x24.\x48\x89.\x60",
+    b"\xc6\x40\x08\x01\x90\x90",
+    offset=0,
+    desc="embedded server hasValidAuth=true (x64)",
+    sig_anchor=b"\x80\x78\x08\x00",
+    arch="x64",
+)
+CLI_EMBEDDED_AUTH_ARM64 = Gate(
+    rb"\x03\x20\x40\x39[\x03\x23\x43\x63\x83\xa3\xc3\xe3]..\x36(?:....){1,2}\x03\x10\x06\xa9",
+    rb"\x23\x00\x80\x52\x03\x20\x00\x39(?:....){1,2}\x03\x10\x06\xa9",
+    b"\x23\x00\x80\x52\x03\x20\x00\x39",
+    offset=0,
+    desc="embedded server hasValidAuth=true (arm64)",
+    sig_anchor=b"\x03\x20\x40\x39",
+    arch="arm64",
+)
+CLI_EMBEDDED_AUTH_GATE = MultiGate(
+    CLI_EMBEDDED_AUTH_X64,
+    CLI_EMBEDDED_AUTH_ARM64,
+    desc="embedded language_server auth",
 )
 
 CLI_GATE_X64_ALL = MultiGate(
@@ -320,6 +350,10 @@ ALL_GATES = [
     (CLI_GATE, "eligibility screen off"),
 ]
 
+OPTIONAL_GATES = [
+    (CLI_EMBEDDED_AUTH_GATE, "embedded language_server auth"),
+]
+
 
 @contextlib.contextmanager
 def _scan_data(f):
@@ -341,25 +375,17 @@ def _scan_data(f):
 
 @contextlib.contextmanager
 def _mapped(path):
-    """Read-only bytes-view для сканирования сигнатур.
-
-    На macOS не маппит страницы подписанного файла (SIGKILL-риск),
-    а читает через _scan_data; на остальных ОС — zero-copy mmap."""
+    """Read-only bytes view for signature scanning (in-memory read on macOS to avoid
+    CODESIGNING SIGKILL on signed Mach-O pages; zero-copy mmap elsewhere)."""
     with open(path, "rb") as f:
         with _scan_data(f) as data:
             yield data
 
 
 def is_locked(path):
-    """
-    True, если файл занят (приложение запущено).
+    """Return True on Windows when the target executable is locked by a running process.
 
-    На POSIX замена файла через os.replace возможна даже при работающем процессе,
-    поэтому блокирующим считаем только Windows.
-
-    Примечание: на POSIX это не гарантирует, что файл не используется.
-    Если нужна проверка на занятость, требуется более сложная логика
-    (например, проверка процессов или файловые блокировки).
+    On POSIX, atomic replacement via os.replace succeeds even while a process is running.
     """
     if os.name != "nt":
         return False
@@ -372,8 +398,8 @@ def is_locked(path):
 
 
 def get_status(path):
-    """('patched'|'partial'|'unpatched'|'unknown', None) — без исключений наружу.
-    'patched' только если ВСЕ найденные гейты применены."""
+    """Return ('patched' | 'partial' | 'unpatched' | 'unknown', None) without raising.
+    Reports 'patched' only when all matched mandatory and optional gates are applied."""
     if not path or not os.path.isfile(path):
         return ("unknown", None)
     try:
@@ -385,6 +411,12 @@ def get_status(path):
                         states.append(state)
                 except LookupError:
                     return ("unknown", None)
+            for gate, _ in OPTIONAL_GATES:
+                try:
+                    for state, _offsets, _g in gate.resolve_all(d):
+                        states.append(state)
+                except LookupError:
+                    pass
             if all(s == "patched" for s in states):
                 return ("patched", None)
             if all(s == "unpatched" for s in states):
@@ -395,18 +427,17 @@ def get_status(path):
 
 
 def is_already_patched(path):
-    """Совместимый с IDE/asar интерфейс: True только если патч уже применён."""
+    """Return True only when all applicable gates in the binary are patched."""
     return get_status(path)[0] == "patched"
 
 
 def _make_backup(path, refresh_allowed=True):
-    """Снимок чистого файла как <path>.agybak.
-    Если файл частично пропатчен (refresh_allowed=False), существующий чистый
-    бэкап сохраняется без перезаписи."""
+    """Create or refresh <path>.agybak from a pristine unpatched binary.
+    When refresh_allowed is False (partial or re-patch), any existing pristine backup is preserved."""
     bak = path + BAK_EXT
     if os.path.exists(bak):
         if filecmp.cmp(path, bak, shallow=False):
-            return  # бэкап уже соответствует этому билду
+            return  # backup already matches this build
         if not refresh_allowed:
             warn(f"Backup already exists and differs from current binary; preserving {os.path.basename(bak)}")
             return
@@ -470,7 +501,8 @@ def do_patch_agy(path):
     print()
 
     write_success = False
-    patches = []  # [(offset, gate), ...] — гейты, требующие записи
+    had_authenticode = False
+    patches = []  # [(offset, gate), ...]
     for attempt in range(2):
         if is_locked(path):
             if attempt == 0:
@@ -483,20 +515,29 @@ def do_patch_agy(path):
             err("File is locked — close Antigravity CLI first.")
             return
 
-        # Сканируем в mmap, закрываем ДО записи (zero-copy scan)
+        # Scan read-only view and close mmap before writing
         patches = []
         any_patched = False
         force_repatch = False
         try:
             with _mapped(path) as d:
+                had_authenticode = _has_pe_authenticode(d)
                 all_patched = True
+                resolved_groups = []
                 for gate_obj, gate_label in ALL_GATES:
                     try:
-                        matches = gate_obj.resolve_all(d)
+                        resolved_groups.append(gate_obj.resolve_all(d))
                     except LookupError as e:
                         err(f"{gate_label}: {e}")
                         handle_patch_failure()
                         return
+                for gate_obj, _ in OPTIONAL_GATES:
+                    try:
+                        resolved_groups.append(gate_obj.resolve_all(d))
+                    except LookupError:
+                        pass
+
+                for matches in resolved_groups:
                     for kind, offsets, g in matches:
                         if kind == "patched":
                             any_patched = True
@@ -504,14 +545,15 @@ def do_patch_agy(path):
                             all_patched = False
                             for off in offsets:
                                 patches.append((off, g))
+
                 if all_patched:
                     hint("agy already patched (all gates).")
                     if not confirm_with_captcha("Apply patch anyway?"):
                         return
                     force_repatch = True
                     patches = []
-                    for gate_obj, _ in ALL_GATES:
-                        for _kind, offsets, g in gate_obj.resolve_all(d):
+                    for matches in resolved_groups:
+                        for _kind, offsets, g in matches:
                             for off in offsets:
                                 patches.append((off, g))
                 elif any_patched:
@@ -548,6 +590,13 @@ def do_patch_agy(path):
                             for _kind, offsets, g in gate_obj.resolve_all(bd):
                                 for off in offsets:
                                     patches.append((off, g))
+                        for gate_obj, _ in OPTIONAL_GATES:
+                            try:
+                                for _kind, offsets, g in gate_obj.resolve_all(bd):
+                                    for off in offsets:
+                                        patches.append((off, g))
+                            except LookupError:
+                                pass
 
             with open(source_path, "rb") as f:
                 bdata = bytearray(f.read())
@@ -615,6 +664,8 @@ def do_patch_agy(path):
         panel_rows.append(("Before", f"{hash_before[:8]}...{hash_before[56:]}"))
         panel_rows.append(("After", f"{hash_after[:8]}...{hash_after[56:]}"))
     print_panel("PATCH COMPLETE", panel_rows)
+    if os.name == "nt" and had_authenticode:
+        hint("Note: patching invalidates the Windows PE Authenticode signature (restore from .agybak if blocked by Smart App Control / AppLocker).")
     hint("Restart Antigravity CLI for the change to take effect.")
 
 

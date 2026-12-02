@@ -3,9 +3,8 @@ import glob
 
 
 def _user_home():
-    """Домашний каталог пользователя. На POSIX при запуске через sudo
-    возвращает дом вызвавшего пользователя (~user), а не /root,
-    чтобы ~/.vscode-server и ~/.gemini находились корректно."""
+    """Return the target user's home directory. On POSIX under sudo, resolves the
+    invoking user's home rather than /root so ~/.vscode-server and ~/.gemini are found."""
     if os.name == "posix":
         from patcher.utils.file import get_posix_invoking_user_home
         home = get_posix_invoking_user_home()
@@ -15,13 +14,13 @@ def _user_home():
 
 
 def clean_path(raw_path):
-    """Убирает кавычки/пробелы по краям — как в ide/agy discovery."""
+    """Strip surrounding quotes and whitespace from a path string."""
     return raw_path.strip().strip('"').strip("'")
 
 
 def _extension_roots():
-    """Корневые каталоги расширений VS Code (обычный, Insiders, OSS, remote-server).
-    Первым идёт переопределение через env VSCODE_EXTENSIONS, если задано."""
+    """Return existing VS Code extension root directories (Stable, Insiders, OSS, Remote Server),
+    checking VSCODE_EXTENSIONS first when set."""
     home = _user_home()
     roots = []
     env = os.environ.get("VSCODE_EXTENSIONS")
@@ -45,9 +44,7 @@ def _extension_roots():
 
 
 def find_extension_dir():
-    """Возвращает новейший каталог расширения google.google-antigravity-*.
-    Имя каталога версионированное (например google.google-antigravity-1.0.0),
-    поэтому ищем по маске и сортируем по mtime (новейший первым)."""
+    """Return the newest google.google-antigravity-* extension directory by mtime, or ''."""
     candidates = []
     for root in _extension_roots():
         candidates += glob.glob(
@@ -61,7 +58,7 @@ def find_extension_dir():
 
 
 def find_extension_js():
-    """Возвращает путь к extension.js расширения google.google-antigravity или ''."""
+    """Return the path to extension.js for google.google-antigravity, or ''."""
     ext_dir = find_extension_dir()
     if not ext_dir:
         return ""
@@ -70,9 +67,8 @@ def find_extension_js():
 
 
 def resolve_extension_path(raw_path):
-    """Разрешает пользовательский путь к extension.js.
-    Принимает: сам файл extension.js, каталог расширения
-    (google.google-antigravity-*) или корневой каталог extensions."""
+    """Resolve a user-supplied path to extension.js.
+    Accepts extension.js directly, a google.google-antigravity-* folder, or an extensions root."""
     if not raw_path:
         return ""
     cleaned = clean_path(raw_path)
@@ -83,15 +79,12 @@ def resolve_extension_path(raw_path):
     if os.path.isfile(resolved):
         if os.path.basename(resolved).lower() == "extension.js":
             return resolved
-        # Произвольный файл — принимаем как есть (пользователь лучше знает)
         return resolved
 
     if os.path.isdir(resolved):
-        # Каталог самого расширения
         direct = os.path.join(resolved, "extension.js")
         if os.path.isfile(direct):
             return direct
-        # Корневой каталог extensions — ищем внутри google.google-antigravity-*
         hits = glob.glob(
             os.path.join(resolved, "google.google-antigravity-*", "extension.js")
         )
@@ -104,9 +97,8 @@ def resolve_extension_path(raw_path):
 
 
 def find_gemini_antigravity_binary():
-    """Бинарь, скачиваемый расширением в ~/.gemini/bin.
-    Windows: antigravity.exe / agy.exe, macOS/Linux: antigravity / agy.
-    Возвращает новейший найденный файл или ''."""
+    """Locate the backend binary downloaded to ~/.gemini/bin (agy[.exe] or antigravity[.exe]),
+    returning the newest existing file by mtime or ''."""
     home = _user_home()
     ext = ".exe" if os.name == "nt" else ""
     found = []
@@ -121,6 +113,6 @@ def find_gemini_antigravity_binary():
 
 
 def describe_gemini_binary_path():
-    """Человекочитаемый ожидаемый путь к бинарю (для сообщений)."""
+    """Return a human-readable expected path for ~/.gemini/bin diagnostics."""
     name = "antigravity.exe" if os.name == "nt" else "antigravity"
     return os.path.join("~", ".gemini", "bin", name)
