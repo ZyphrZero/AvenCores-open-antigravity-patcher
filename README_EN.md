@@ -319,6 +319,8 @@ From `source/` with your virtual environment activated (commands also listed in 
   ```bash
   pyinstaller --onefile --name="Open_AG_Patcher_macOS" --target-arch universal2 --hidden-import=packaging --hidden-import=packaging.version --hidden-import=packaging.specifiers --hidden-import=packaging.requirements main.py
   ```
+- **Automated multi-platform CI & GitHub Release** ([.github/workflows/release.yml](./.github/workflows/release.yml)):
+  Pushing a version tag (e.g. `git tag v1.4.0 && git push origin v1.4.0`) or running the `Build & Release` workflow via `workflow_dispatch` builds, smoke-tests, and publishes all 5 standalone binaries (`Open_AG_Patcher_Windows.exe`, `Open_AG_Patcher_Windows_arm64.exe`, `Open_AG_Patcher_Linux`, `Open_AG_Patcher_Linux_arm64`, `Open_AG_Patcher_macOS` Universal2) plus `SHA256SUMS.txt`.
 
 ---
 
@@ -329,6 +331,7 @@ From `source/` with your virtual environment activated (commands also listed in 
 ├── README.md                                   # Simplified Chinese README
 ├── README_EN.md                                # English README
 ├── LICENSE                                     # GPL-3.0 License
+├── .github/workflows/release.yml               # Multi-platform matrix build & GitHub Release workflow
 ├── docs/
 │   ├── agy-cli-technical-summary.md            # Antigravity CLI (agy) dual-chain & multi-gate summary
 │   └── antigravity-2.37.0-technical-summary.md # Antigravity APP 2.37.0 technical analysis baseline

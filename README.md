@@ -322,6 +322,8 @@ python -m unittest discover -s test-agy -v
   ```bash
   pyinstaller --onefile --name="Open_AG_Patcher_macOS" --target-arch universal2 --hidden-import=packaging --hidden-import=packaging.version --hidden-import=packaging.specifiers --hidden-import=packaging.requirements main.py
   ```
+- **GitHub Actions 自动多平台打包与发版**（[.github/workflows/release.yml](./.github/workflows/release.yml)）：
+  推送版本标签（如 `git tag v1.4.0 && git push origin v1.4.0`）或在 Actions 页面手动触发 `Build & Release` 工作流，即可并行构建并通过冒烟测试后自动发布 5 个全平台产物（`Open_AG_Patcher_Windows.exe`、`Open_AG_Patcher_Windows_arm64.exe`、`Open_AG_Patcher_Linux`、`Open_AG_Patcher_Linux_arm64`、`Open_AG_Patcher_macOS` Universal2）及 `SHA256SUMS.txt`。
 
 ---
 
@@ -332,6 +334,7 @@ python -m unittest discover -s test-agy -v
 ├── README.md                                  # 简体中文文档
 ├── README_EN.md                               # English documentation
 ├── LICENSE                                    # GPL-3.0 许可证
+├── .github/workflows/release.yml              # 全平台矩阵打包与自动发版工作流
 ├── docs/
 │   ├── agy-cli-technical-summary.md           # Antigravity CLI (agy) 双链路架构与多门控技术总结
 │   └── antigravity-2.37.0-technical-summary.md # Antigravity APP 2.37.0 深度技术分析与维护基线

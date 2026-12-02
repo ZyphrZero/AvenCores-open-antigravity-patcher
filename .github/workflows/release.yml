@@ -1,0 +1,328 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]*"
+      - "[0-9]+.[0-9]+.[0-9]*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Optional release tag to create/update (e.g. v1.4.0). Leave empty for build-only test run."
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            os: windows-latest
+            arch: x64
+            pyinstaller_name: Open_AG_Patcher_Windows
+            artifact_file: Open_AG_Patcher_Windows.exe
+          - label: windows-arm64
+            os: windows-11-arm
+            arch: arm64
+            pyinstaller_name: Open_AG_Patcher_Windows_arm64
+            artifact_file: Open_AG_Patcher_Windows_arm64.exe
+          - label: linux-x64
+            os: ubuntu-24.04
+            arch: x64
+            pyinstaller_name: Open_AG_Patcher_Linux
+            artifact_file: Open_AG_Patcher_Linux
+          - label: linux-arm64
+            os: ubuntu-24.04-arm
+            arch: arm64
+            pyinstaller_name: Open_AG_Patcher_Linux_arm64
+            artifact_file: Open_AG_Patcher_Linux_arm64
+          - label: macos-universal2
+            os: macos-latest
+            arch: universal2
+            pyinstaller_name: Open_AG_Patcher_macOS
+            artifact_file: Open_AG_Patcher_macOS
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python (${{ matrix.arch }})
+        if: matrix.arch != 'universal2'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.arch }}
+
+      - name: Set up Python Universal2 (macOS x86_64 + arm64)
+        if: matrix.arch == 'universal2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY_VER="3.12.10"
+          PKG_URL="https://www.python.org/ftp/python/${PY_VER}/python-${PY_VER}-macos11.pkg"
+          curl -fsSL --retry 3 "${PKG_URL}" -o "${RUNNER_TEMP}/python-universal2.pkg"
+          sudo installer -pkg "${RUNNER_TEMP}/python-universal2.pkg" -target /
+          PY_BIN="/Library/Frameworks/Python.framework/Versions/3.12/bin/python3"
+          ARCHS="$(lipo -archs "${PY_BIN}")"
+          echo "Python universal2 slices: ${ARCHS}"
+          [[ "${ARCHS}" == *"x86_64"* && "${ARCHS}" == *"arm64"* ]]
+          "${PY_BIN}" -m venv "${RUNNER_TEMP}/venv-univ2"
+          echo "${RUNNER_TEMP}/venv-univ2/bin" >> "${GITHUB_PATH}"
+          echo "SSL_CERT_FILE=/etc/ssl/cert.pem" >> "${GITHUB_ENV}"
+          echo "PIP_CERT=/etc/ssl/cert.pem" >> "${GITHUB_ENV}"
+
+      - name: Install dependencies
+        shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
+        run: |
+          python -c "import platform, sys; print('Python:', sys.version, '| Machine:', platform.machine())"
+          python -m pip install --upgrade pip
+          python -m pip install -r source/requirements.txt
+
+      - name: Verify release tag matches source version
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        shell: python
+        run: |
+          import os
+          import pathlib
+          import sys
+
+          sys.path.insert(0, "source")
+          from patcher.constants import VERSION
+
+          ver_txt = pathlib.Path("source/version.txt").read_text(encoding="utf-8")
+          assert f"StringStruct('FileVersion', '{VERSION}')" in ver_txt, "version.txt FileVersion mismatch"
+          assert f"StringStruct('ProductVersion', '{VERSION}')" in ver_txt, "version.txt ProductVersion mismatch"
+
+          tag = os.environ.get("INPUT_TAG") or (
+              os.environ.get("REF_NAME") if os.environ.get("REF_TYPE") == "tag" else ""
+          )
+          if tag:
+              clean_tag = tag.strip().lstrip("vV")
+              assert clean_tag == VERSION, f"Tag {tag!r} does not match constants.VERSION {VERSION!r}"
+              print(f"Verified tag {tag} == VERSION {VERSION}")
+          else:
+              print(f"Verified internal version metadata == {VERSION}")
+
+      - name: Run unit tests
+        shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
+        run: |
+          python -m compileall -q source tests test-agy
+          python -m unittest discover -s tests -v
+          python -m unittest discover -s source -p "test_*.py" -v
+
+      - name: Build executable (Windows)
+        if: runner.os == 'Windows'
+        working-directory: source
+        shell: pwsh
+        run: |
+          pyinstaller --onefile --uac-admin --icon=icon.ico `
+            --name="${{ matrix.pyinstaller_name }}" `
+            --noupx --clean --noconfirm --version-file=version.txt `
+            --hidden-import=packaging --hidden-import=packaging.version `
+            --hidden-import=packaging.specifiers --hidden-import=packaging.requirements `
+            main.py
+
+      - name: Build executable (Linux)
+        if: runner.os == 'Linux'
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          pyinstaller --onefile --icon=icon.ico \
+            --name="${{ matrix.pyinstaller_name }}" \
+            --clean --noconfirm \
+            --hidden-import=packaging --hidden-import=packaging.version \
+            --hidden-import=packaging.specifiers --hidden-import=packaging.requirements \
+            main.py
+          chmod +x "dist/${{ matrix.artifact_file }}"
+
+      - name: Build & sign Universal2 executable (macOS)
+        if: runner.os == 'macOS'
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          pyinstaller --onefile \
+            --name="${{ matrix.pyinstaller_name }}" \
+            --target-arch universal2 \
+            --clean --noconfirm \
+            --hidden-import=packaging --hidden-import=packaging.version \
+            --hidden-import=packaging.specifiers --hidden-import=packaging.requirements \
+            main.py
+          chmod +x "dist/${{ matrix.artifact_file }}"
+          ARCHS="$(lipo -archs "dist/${{ matrix.artifact_file }}")"
+          echo "Built macOS binary slices: ${ARCHS}"
+          [[ "${ARCHS}" == *"x86_64"* && "${ARCHS}" == *"arm64"* ]]
+          codesign --force --sign - "dist/${{ matrix.artifact_file }}"
+          codesign -dv "dist/${{ matrix.artifact_file }}" 2>&1 | grep "Signature=adhoc"
+
+      - name: Smoke-test compiled binary
+        env:
+          BUILT_BIN: source/dist/${{ matrix.artifact_file }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        shell: python
+        run: |
+          import ctypes
+          import os
+          import pathlib
+          import struct
+          import subprocess
+          import tempfile
+
+          exe = os.path.abspath(os.environ["BUILT_BIN"])
+          assert os.path.isfile(exe) and os.path.getsize(exe) > 1024 * 1024, f"Invalid binary: {exe}"
+
+          if os.name == "nt":
+              with open(exe, "rb") as f:
+                  hdr = f.read(4096)
+              pe_off = struct.unpack_from("<I", hdr, 0x3C)[0]
+              mach = struct.unpack_from("<H", hdr, pe_off + 4)[0]
+              expected_mach = 0xAA64 if os.environ["MATRIX_ARCH"] == "arm64" else 0x8664
+              assert mach == expected_mach, f"PE Machine mismatch: 0x{mach:x} != 0x{expected_mach:x}"
+              if not ctypes.windll.shell32.IsUserAnAdmin():
+                  print("Non-elevated Windows token; PE header & size verified for", os.path.basename(exe))
+                  raise SystemExit(0)
+
+          kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+          r_help = subprocess.run(
+              [exe, "--lang", "zh", "--check-ide", "--help"],
+              capture_output=True,
+              text=True,
+              encoding="utf-8",
+              errors="replace",
+              timeout=30,
+              **kw,
+          )
+          assert r_help.returncode == 0, f"--help rc={r_help.returncode}: {r_help.stderr}"
+          assert "Antigravity IDE" in r_help.stdout
+
+          with tempfile.TemporaryDirectory() as tmp:
+              env = dict(
+                  os.environ,
+                  SKIP_ELEVATION="1",
+                  OPEN_AG_CONFIG_PATH=os.path.join(tmp, "settings.json"),
+                  APPDATA=tmp,
+                  LOCALAPPDATA=tmp,
+                  USERPROFILE=tmp,
+                  HOME=tmp,
+                  XDG_CONFIG_HOME=tmp,
+              )
+              root = pathlib.Path(tmp) / "ide"
+              (root / "out").mkdir(parents=True)
+              orig = (
+                  b"// "
+                  + b"test fixture " * 400
+                  + b"\r\nclass A{f(){if(this.s.resetIsTierGCPTos(),this.p.isGoogleInternal){return 1}return 0}}\r\n"
+              )
+              (root / "out" / "main.js").write_bytes(orig)
+              (root / "product.json").write_text('{"ideVersion":"2.9.0"}', encoding="utf-8")
+              assert subprocess.run([exe, "--check-ide", str(root)], env=env, capture_output=True, timeout=30, **kw).returncode == 1
+              assert subprocess.run([exe, "--patch-ide", str(root)], env=env, capture_output=True, timeout=30, **kw).returncode == 0
+              assert subprocess.run([exe, "--check-ide", str(root)], env=env, capture_output=True, timeout=30, **kw).returncode == 0
+              assert subprocess.run([exe, "--restore-ide", str(root)], env=env, capture_output=True, timeout=30, **kw).returncode == 0
+              assert (root / "out" / "main.js").read_bytes() == orig
+
+          print("Smoke test passed for", os.path.basename(exe))
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.label }}
+          path: source/dist/${{ matrix.artifact_file }}
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: >-
+      startsWith(github.ref, 'refs/tags/') ||
+      (github.event_name == 'workflow_dispatch' && inputs.tag_name != '')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all platform binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify binaries and generate SHA256SUMS.txt
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          EXPECTED=(
+            "Open_AG_Patcher_Windows.exe"
+            "Open_AG_Patcher_Windows_arm64.exe"
+            "Open_AG_Patcher_Linux"
+            "Open_AG_Patcher_Linux_arm64"
+            "Open_AG_Patcher_macOS"
+          )
+          for f in "${EXPECTED[@]}"; do
+            test -s "${f}" || { echo "Missing or empty asset: ${f}" >&2; exit 1; }
+          done
+          chmod +x Open_AG_Patcher_Linux Open_AG_Patcher_Linux_arm64 Open_AG_Patcher_macOS
+          sha256sum "${EXPECTED[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_TAG: ${{ inputs.tag_name != '' && inputs.tag_name || github.ref_name }}
+          TARGET_COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          NOTES_HEADER="$(cat <<EOF
+          ### 📦 Multi-Platform Standalone Binaries / 多平台独立可执行文件
+
+          | 平台 / Platform | 架构 / Arch | 文件名 / Asset |
+          | --- | --- | --- |
+          | Windows | x86-64 | \`Open_AG_Patcher_Windows.exe\` |
+          | Windows | ARM64 | \`Open_AG_Patcher_Windows_arm64.exe\` |
+          | Linux (glibc) | x86-64 | \`Open_AG_Patcher_Linux\` |
+          | Linux (glibc) | ARM64 | \`Open_AG_Patcher_Linux_arm64\` |
+          | macOS | Universal2 (\`x86_64\` + \`arm64\`) | \`Open_AG_Patcher_macOS\` |
+
+          #### SHA-256 Checksums
+          \`\`\`text
+          $(cat release-assets/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+          )"
+
+          if gh release view "${TARGET_TAG}" >/dev/null 2>&1; then
+            echo "Release ${TARGET_TAG} already exists — uploading updated assets..."
+            gh release upload "${TARGET_TAG}" release-assets/* --clobber
+          else
+            echo "Creating new GitHub Release ${TARGET_TAG}..."
+            gh release create "${TARGET_TAG}" release-assets/* \
+              --target "${TARGET_COMMIT}" \
+              --title "Open AG Patcher ${TARGET_TAG}" \
+              --notes "${NOTES_HEADER}" \
+              --generate-notes
+          fi
