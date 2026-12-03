@@ -2,7 +2,9 @@
 
 ## 1. 模块用途
 
-`test-agy/` 用于验证补丁引擎（`source/patcher/agy/patcher.py` 中的 `CLI_GATE` 与 `CLI_EMBEDDED_AUTH_GATE`）能否精确识别并修补 `google-antigravity/antigravity-cli` 官方最新发布版本中的**全部 8 个平台构建包**（`linux` glibc/musl、`mac`、`windows` × `x64`/`arm64`）。
+`test-agy/` 用于验证补丁引擎在 `google-antigravity/antigravity-cli` 官方最新发布版本的**全部 8 个平台构建包**（`linux` glibc/musl、`mac`、`windows` × `x64`/`arm64`）上的解耦与完整往返行为：
+- 资格门控链路（`source/patcher/agy/patcher.py` 中的 `CLI_GATE`、`CLI_EMBEDDED_AUTH_GATE`），并校验其与 `ide/backend.py` 中 `transform_backend()` 的逐字节一致性且不修改 Orchestrator 门控；
+- 独立 Orchestrator 角色解限链路（`CLI_ORCH_GATE` 与 `source/patcher/utils/orchestrator.py` 内嵌 Hub `main.js` 修补，通过 `transform_agy_orchestrator()` / `do_patch_agy_orchestrator()` 独立应用或与资格门控叠加）。
 由于上游 Go 工具链升级或认证流程重构会导致寄存器分配和指令序列变化，本测试集可第一时间捕获未适配的新构建。
 
 包含文件：
@@ -43,6 +45,8 @@ python -m unittest discover -s test-agy -v
   - `CLI_GATE_ARM64_W8` — ARM64（CLI 1.5.22+）重编译后的 `IneligibilityFromResult`（`w8` + `ldp x8,x9,[x0,#0x48]`），修补为 `28 00 80 52`。
   - `CLI_GATE_ELIG_ERR_ARM64` — ARM64（CLI 1.5.x+）`(*AuthStatus).EligibilityError` 函数入口：`mov x0,xzr; mov x1,xzr; ret`（`e0 03 1f aa e1 03 1f aa c0 03 5f d6`）。
   - `CLI_EMBEDDED_AUTH_GATE`（`OPTIONAL_GATES`）— 单体 CLI 内嵌 `language_server` 的 `authclient.(*PersonalAuthValidator).Validate`（x64 / arm64），供 `agy remote-control` 与 `agy acp` 链路使用。
+  - `CLI_ORCH_GATE`（独立 Orchestrator 门控，不在 `OPTIONAL_GATES` 中，由 `AtomicGateGroup` 组合）— 单体 CLI 的 `cli/store/store.newOrchestratorRole` 二阶段无重复候选划分补丁（x64: `CLI_ORCH_HEAD_X64` + `CLI_ORCH_SEEN_X64` + `CLI_ORCH_CMP_X64`；ARM64: `CLI_ORCH_HEAD_ARM64` + `CLI_ORCH_CMP1_ARM64` + `CLI_ORCH_CMP2_ARM64`）；若组内仅部分子门控命中则抛出 `ValueError` 拒绝半修补，且不影响资格补丁。
+  - 内嵌 Hub `main.js` 角色过滤移除（`utils/orchestrator.py`）— 由独立的 `transform_agy_orchestrator()` / `do_patch_agy_orchestrator()` 调用，原地重压缩单体 CLI 内嵌 ZIP 中的 `main.js`，移除 `orchestrator-model-roles` 集合过滤并写入 `/*agy-orch*/` 标记。
 
 ## 4. 当出现 `signature not found` 或门控漏检时的标准排查流程
 
@@ -52,6 +56,7 @@ python -m unittest discover -s test-agy -v
    - `google3/third_party/jetski/cli/backend/backend.IneligibilityFromResult`
    - `google3/third_party/jetski/cli/backend/backend.(*AuthStatus).EligibilityError`
    - `google3/third_party/jetski/language_server/auth_client/authclient.(*PersonalAuthValidator).Validate`
+   - `google3/third_party/jetski/cli/store/store.newOrchestratorRole`
 3. 核对目标函数内读取 `HasValidAuth`（`[reg+8]`）的寄存器编号、分支跳转极性（`je`/`jne` 或 `tbz`/`tbnz`）以及 Go `ABIInternal` 返回约定。
 4. 构造严格签名：仅对跳转位移等可变字节使用通配符，提取固定偏移处的 `sig_anchor`，并在**全部 8 个官方构建包**中确认目标架构精确命中 `1` 次、异构架构命中 `0` 次。
 5. 注册新 `Gate`，同步更新 `README.md`、`README_EN.md` 与本文件，使用 `AGY_TEST_CACHE` 跑通全套 `tests/` 与 `test-agy/` 测试。

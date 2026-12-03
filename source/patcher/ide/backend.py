@@ -5,7 +5,12 @@ import shutil
 import sys
 import time
 
-from patcher.agy.patcher import CLI_GATE_ARM64_ALL, CLI_GATE_X64_ALL
+from patcher.agy.patcher import (
+    CLI_GATE_ARM64_ALL,
+    CLI_GATE_X64_ALL,
+    get_orchestrator_status_from_bytes,
+    transform_agy_orchestrator,
+)
 from patcher.i18n import t
 from patcher.manager.patcher import MANAGER_GATE, MANAGER_GATE_X64
 from patcher.utils.atomic import atomic_replace, atomic_write_text
@@ -25,9 +30,11 @@ def bundled_loader(main_js):
 
 
 def transform_backend(data):
-    """Patch both independent gates in the agy backend binary:
+    """Patch both eligibility gates in the agy backend binary:
     1) MANAGER_GATE (hasValidAuth=true for PersonalAuthValidator.Validate)
     2) Architecture-matched CLI_GATE (CLI/agent eligibility checks).
+
+    Orchestrator role unlock is kept strictly separate from eligibility patching.
     """
     state, offset, auth_gate = MANAGER_GATE.resolve(data)
     gates = [(state, offset, auth_gate)]
@@ -54,6 +61,24 @@ def transform_backend(data):
     return bytes(changed), status, applied
 
 
+def _backend_matches_backup(original, current):
+    """Return True if `current` is a valid eligibility and/or Orchestrator derivation of `original`."""
+    if current == original:
+        return True
+    elig = transform_backend(original)[0]
+    if current == elig:
+        return True
+    try:
+        orch_only = transform_agy_orchestrator(original)[0]
+        if current == orch_only:
+            return True
+        if current == transform_agy_orchestrator(elig)[0]:
+            return True
+    except (LookupError, ValueError):
+        pass
+    return False
+
+
 def _loader_transform(data):
     content, state = _apply_part1(data.decode("utf-8"))
     if state == "not-found" or MODERN_MARKER not in content:
@@ -61,12 +86,22 @@ def _loader_transform(data):
     return content.encode("utf-8")
 
 
-def _backup(path, original, suffix, transform, partial=False):
+def _backup(path, original, suffix, transform, partial=False, is_backend=False):
     backup = Path(str(path) + suffix)
     if partial:
-        if not backup.is_file() or transform(backup.read_bytes()) != transform(original):
+        if not backup.is_file():
+            raise ValueError(f"Original backup missing or from another build: {backup}")
+        bak_bytes = backup.read_bytes()
+        if is_backend:
+            if not _backend_matches_backup(bak_bytes, transform(original)):
+                raise ValueError(f"Original backup missing or from another build: {backup}")
+        elif transform(bak_bytes) != transform(original):
             raise ValueError(f"Original backup missing or from another build: {backup}")
         return
+    if is_backend and get_orchestrator_status_from_bytes(original) in ("patched", "partial"):
+        # Preserve pristine .agybak if user unlocked Orchestrator before running eligibility PATCH.
+        if backup.is_file() and _backend_matches_backup(backup.read_bytes(), original):
+            return
     if backup.exists() and backup.read_bytes() != original:
         archive = Path(str(backup) + "." + time.strftime("%Y%m%d-%H%M%S"))
         counter = 1
@@ -98,7 +133,7 @@ def bundle_status(main_js):
         statuses["agy backend"] = (
             transform_backend(Path(binary).read_bytes())[1] if binary else "missing"
         )
-    except (OSError, LookupError):
+    except (OSError, LookupError, ValueError):
         statuses["agy backend"] = "unsupported"
     return statuses
 
@@ -111,7 +146,7 @@ def patch_backend_binary(binary_path):
     if state == "patched" and not Path(str(binary) + ".agybak").is_file():
         raise ValueError("Patched backend has no original .agybak; the installer guard requires this backup.")
     if patched != original:
-        _backup(binary, original, ".agybak", lambda d: transform_backend(d)[0], partial=(state == "partial"))
+        _backup(binary, original, ".agybak", lambda d: transform_backend(d)[0], partial=(state == "partial"), is_backend=True)
         if sys.platform == "darwin":
             ensure_macos_writable(str(binary))
         atomic_replace(str(binary), patched)
@@ -143,7 +178,7 @@ def patch_bundle(main_js):
         if state == "patched" and not Path(str(binary) + ".agybak").is_file():
             raise ValueError("Patched backend has no original .agybak; the installer guard requires this backup.")
         if patched != original:
-            _backup(binary, original, ".agybak", lambda d: transform_backend(d)[0], partial=(state == "partial"))
+            _backup(binary, original, ".agybak", lambda d: transform_backend(d)[0], partial=(state == "partial"), is_backend=True)
         if new_loader != loader_data:
             _backup(loader, loader_data, ".vscodebak", _loader_transform)
         if patched != original:
@@ -189,7 +224,10 @@ def restore_bundle(main_js):
             current, original = path.read_bytes(), backup.read_bytes()
             if current == original:
                 continue
-            if transform(original) != current:
+            if is_bin:
+                if not _backend_matches_backup(original, current):
+                    raise ValueError(f"Backup does not match current file: {path}")
+            elif transform(original) != current:
                 raise ValueError(f"Backup does not match current file: {path}")
             changes.append((path, backup, original, is_bin))
         for path, backup, original, is_bin in changes:

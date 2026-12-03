@@ -34,6 +34,11 @@ from patcher.utils.file import (
 from patcher.utils.update import handle_patch_failure
 from patcher.utils.admin import terminate_processes
 from patcher.utils.atomic import atomic_replace, apply_patches_to_data
+from patcher.utils.orchestrator import (
+    RENDERER_ROLE_DESC,
+    apply_renderer_role_patch,
+    renderer_role_state,
+)
 from patcher.manager.discovery import (
     find_asar_relative_to_manager,
     read_package_json_from_asar,
@@ -417,21 +422,39 @@ def _apply_client_gate(data):
     return buf, count
 
 
-def _verify_protected_ranges_intact(before_bytes, after_bytes, protected_ranges, allowed_write=None):
-    """Verify no protected header/code byte changed outside the exact Gate 1 patch span."""
+def _verify_protected_ranges_intact(
+    before_bytes,
+    after_bytes,
+    protected_ranges,
+    allowed_write=None,
+    allowed_writes=None,
+):
+    """Verify no protected header/code byte changed outside explicitly allowed write spans."""
     if len(before_bytes) != len(after_bytes):
         raise RuntimeError(f"binary size changed ({len(before_bytes)} -> {len(after_bytes)})")
+    spans = list(allowed_writes or ())
+    if allowed_write is not None:
+        spans.append(allowed_write)
+    spans = _merge_ranges(spans)
+
     for rs, re_ in protected_ranges:
-        if allowed_write is not None:
-            aw_s, aw_e = allowed_write
-            if rs < aw_e and aw_s < re_:
-                if rs < aw_s and before_bytes[rs:aw_s] != after_bytes[rs:aw_s]:
-                    raise RuntimeError("unexpected modification in executable section before auth gate")
-                if aw_e < re_ and before_bytes[aw_e:re_] != after_bytes[aw_e:re_]:
-                    raise RuntimeError("unexpected modification in executable section after auth gate")
+        cursor = rs
+        for aw_s, aw_e in spans:
+            if aw_e <= cursor:
                 continue
-        if before_bytes[rs:re_] != after_bytes[rs:re_]:
-            raise RuntimeError(f"unexpected modification in protected binary range 0x{rs:x}..0x{re_:x}")
+            if aw_s >= re_:
+                break
+            if cursor < aw_s and before_bytes[cursor:aw_s] != after_bytes[cursor:aw_s]:
+                raise RuntimeError(
+                    f"unexpected modification in protected binary range 0x{cursor:x}..0x{aw_s:x}"
+                )
+            cursor = max(cursor, aw_e)
+            if cursor >= re_:
+                break
+        if cursor < re_ and before_bytes[cursor:re_] != after_bytes[cursor:re_]:
+            raise RuntimeError(
+                f"unexpected modification in protected binary range 0x{cursor:x}..0x{re_:x}"
+            )
 
 
 def _combine_manager_status(auth_state, client_state):
@@ -442,19 +465,41 @@ def _combine_manager_status(auth_state, client_state):
     return "partial"
 
 
+def get_manager_orchestrator_status(path):
+    """Return independent Orchestrator role-filter status for Antigravity APP:
+    'unpatched' | 'patched' | 'partial' | 'not_applicable' | 'unknown'."""
+    if not path or not os.path.isfile(path):
+        return "unknown"
+    try:
+        with _mapped(path) as d:
+            return renderer_role_state(d)
+    except (OSError, ValueError):
+        return "unknown"
+
+
 def get_detailed_status(path):
-    """Return structured status metadata for CLI display and patch orchestration."""
+    """Return structured status metadata for CLI display and patch orchestration.
+
+    `status` reflects only eligibility gates (auth + client gate); `orch_state` is
+    tracked independently so Orchestrator unlock never mixes with eligibility PATCH.
+    """
     res = {
         "status": "unknown",
         "gate": None,
         "auth_state": "unknown",
         "client_state": "unknown",
+        "orch_state": "unknown",
         "backup_stale": False,
     }
     if not path or not os.path.isfile(path):
         return res
     try:
         with _mapped(path) as d:
+            try:
+                orch_state = renderer_role_state(d)
+            except ValueError:
+                orch_state = "unknown"
+            res["orch_state"] = orch_state
             try:
                 auth_state, _off, g = MANAGER_GATE.resolve(d)
             except LookupError:
@@ -472,7 +517,11 @@ def get_detailed_status(path):
         return res
 
     bak = path + BAK_EXT
-    if res["status"] == "unpatched" and os.path.isfile(bak):
+    if (
+        res["status"] == "unpatched"
+        and res["orch_state"] in ("unpatched", "not_applicable")
+        and os.path.isfile(bak)
+    ):
         try:
             if file_size(bak) != file_size(path) or not filecmp.cmp(path, bak, shallow=False):
                 res["backup_stale"] = True
@@ -577,6 +626,7 @@ def do_patch_manager(path):
 
         matched_gate = None
         force_repatch = False
+        orch_state = "not_applicable"
         try:
             with _mapped(path) as d:
                 try:
@@ -585,6 +635,10 @@ def do_patch_manager(path):
                     err(f"{e}")
                     handle_patch_failure()
                     return
+                try:
+                    orch_state = renderer_role_state(d)
+                except ValueError:
+                    orch_state = "unknown"
                 protected = _get_protected_ranges(d)
                 client_state = _client_gate_state(d, protected)
                 combined = _combine_manager_status(kind, client_state)
@@ -599,7 +653,8 @@ def do_patch_manager(path):
             err(t(f"Read error: {e}", f"读取文件失败: {e}"))
             return
 
-        refresh_backup = (combined == "unpatched")
+        # Only refresh .agybak when the binary has neither eligibility nor Orchestrator edits.
+        refresh_backup = (combined == "unpatched" and orch_state in ("unpatched", "not_applicable"))
         try:
             _make_backup(path, refresh_allowed=refresh_backup)
         except (PermissionError, OSError) as e:
@@ -617,7 +672,12 @@ def do_patch_manager(path):
         try:
             source_path = path
             bak = path + BAK_EXT
-            if force_repatch and os.path.isfile(bak) and file_size(bak) == file_size(path):
+            if (
+                force_repatch
+                and orch_state in ("unpatched", "not_applicable")
+                and os.path.isfile(bak)
+                and file_size(bak) == file_size(path)
+            ):
                 if get_status(bak)[0] == "unpatched":
                     source_path = bak
 
@@ -630,11 +690,11 @@ def do_patch_manager(path):
             matched_gate = src_gate
             protected = _get_protected_ranges(bdata)
 
-            allowed_write = None
+            allowed_writes = []
             if src_kind == "unpatched" or force_repatch:
                 bdata = apply_patches_to_data(bdata, [(src_off, src_gate)])
                 auth_gate_applied_now = True
-                allowed_write = (src_off, src_off + len(src_gate.fix))
+                allowed_writes.append((src_off, src_off + len(src_gate.fix)))
             else:
                 auth_gate_applied_now = False
 
@@ -642,7 +702,9 @@ def do_patch_manager(path):
             if _count_sub(bdata, MANAGER_CLIENT_GATE_OLD, protected):
                 raise RuntimeError("client gate literal remains in data section after patch")
 
-            _verify_protected_ranges_intact(orig_bytes, bdata, protected, allowed_write=allowed_write)
+            _verify_protected_ranges_intact(
+                orig_bytes, bdata, protected, allowed_writes=allowed_writes
+            )
 
             if sys.platform == "darwin":
                 ensure_macos_writable(path)
@@ -722,6 +784,147 @@ def do_patch_manager(path):
     hint(t("Restart Antigravity APP for the changes to take effect.", "请重启 Antigravity APP 使修改生效。"))
 
 
+def do_patch_manager_orchestrator(path):
+    """Independently unlock Orchestrator role selection in Antigravity APP (embedded main.js)."""
+    from patcher.cli import confirmed
+    from patcher.utils.captcha import confirm_with_captcha
+
+    if not path or not os.path.isfile(path):
+        err(t("Antigravity APP (language_server) path is not set or not found.", "未设置或未找到 Antigravity APP (language_server) 路径。"))
+        return False
+
+    hash_before = file_hash(path)
+    info(t(f"Target: {color(path, COLOR_CYAN)}", f"目标路径: {color(path, COLOR_CYAN)}"))
+    hint(t(f"Size: {color(format_bytes(file_size(path)), COLOR_CYAN)}", f"文件大小: {color(format_bytes(file_size(path)), COLOR_CYAN)}"))
+    print()
+
+    write_success = False
+    for attempt in range(2):
+        if is_locked(path):
+            if attempt == 0:
+                warn(t("Binary is locked (Antigravity APP is running).", "二进制文件被占用（Antigravity APP 正在运行）。"))
+                if confirmed(t("Would you like to automatically close running Antigravity APP processes and retry?", "是否自动关闭正在运行的 Antigravity APP 相关进程并重试？")):
+                    terminate_processes(["Antigravity", "Antigravity IDE", "antigravity", "antigravity-ide", "language_server"])
+                    import time
+                    time.sleep(1.5)
+                    continue
+            err(t("File is locked — close the app first.", "文件仍被占用 — 请先完全关闭客户端。"))
+            return False
+
+        try:
+            with _mapped(path) as d:
+                try:
+                    orch_state = renderer_role_state(d)
+                except ValueError as e:
+                    err(f"Orchestrator role filter: {e}")
+                    handle_patch_failure()
+                    return False
+
+                if orch_state == "not_applicable":
+                    hint(t(
+                        "This Antigravity APP build does not contain an Orchestrator role filter (nothing to unlock).",
+                        "当前 Antigravity APP 构建不含 Orchestrator 角色过滤器（无需解限）。",
+                    ))
+                    return True
+                if orch_state == "patched":
+                    hint(t("Antigravity APP Orchestrator roles are already unlocked.", "Antigravity APP 的 Orchestrator 角色限制已解除。"))
+                    if not confirm_with_captcha(t("Re-apply Orchestrator unlock anyway?", "是否仍然重新应用 Orchestrator 解限？")):
+                        return True
+
+                try:
+                    auth_state, _off, _g = MANAGER_GATE.resolve(d)
+                    protected = _get_protected_ranges(d)
+                    client_state = _client_gate_state(d, protected)
+                    elig_status = _combine_manager_status(auth_state, client_state)
+                except LookupError:
+                    elig_status = "unpatched"
+        except OSError as e:
+            err(t(f"Read error: {e}", f"读取文件失败: {e}"))
+            return False
+
+        refresh_backup = (elig_status == "unpatched" and orch_state == "unpatched")
+        try:
+            _make_backup(path, refresh_allowed=refresh_backup)
+        except (PermissionError, OSError) as e:
+            err(t(f"Backup error: {e}", f"创建备份失败: {e}"))
+            handle_patch_failure()
+            return False
+
+        try:
+            with open(path, "rb") as f:
+                orig_bytes = f.read()
+            bdata = bytearray(orig_bytes)
+            protected = _get_protected_ranges(bdata)
+            bdata, status, orch_spans = apply_renderer_role_patch(bdata)
+            if status == "patched":
+                ok(t("Orchestrator roles already unlocked (no bytes changed).", "Orchestrator 角色限制已处于解限状态（文件无需变更）。"))
+                return True
+            if status != "applied":
+                err(t("Could not apply Orchestrator role unlock.", "无法应用 Orchestrator 角色解限。"))
+                return False
+
+            _verify_protected_ranges_intact(
+                orig_bytes, bdata, protected, allowed_writes=orch_spans
+            )
+            if sys.platform == "darwin":
+                ensure_macos_writable(path)
+            atomic_replace(path, bytes(bdata))
+            write_success = True
+            break
+        except PermissionError as e:
+            if attempt == 0:
+                if sys.platform == "darwin":
+                    warn(t(f"Write blocked by macOS (flags/owner): {e}", f"macOS 阻止写入（锁定标志/属主）: {e}"))
+                    ensure_macos_writable(path)
+                    import time
+                    time.sleep(0.5)
+                    continue
+                warn(t(f"Permission denied (file locked): {e}", f"权限被拒绝（文件被占用）: {e}"))
+                if confirmed(t("Would you like to automatically close running processes and retry?", "是否自动关闭正在运行的相关进程并重试？")):
+                    terminate_processes(["Antigravity", "Antigravity IDE", "antigravity", "antigravity-ide", "language_server"])
+                    import time
+                    time.sleep(1.5)
+                    continue
+            err(t(f"Write error (Permission denied): {e}", f"写入失败（权限不足）: {e}"))
+            handle_patch_failure()
+            return False
+        except OSError as e:
+            if e.errno in (errno.EPERM, errno.EACCES) and attempt == 0 and sys.platform == "darwin":
+                warn(t(f"Write blocked by macOS (flags/owner): {e}", f"macOS 阻止写入（锁定标志/属主）: {e}"))
+                ensure_macos_writable(path)
+                import time
+                time.sleep(0.5)
+                continue
+            err(t(f"Write error: {e}", f"写入失败: {e}"))
+            handle_patch_failure()
+            return False
+        except Exception as e:
+            err(t(f"Write error: {e}", f"写入失败: {e}"))
+            handle_patch_failure()
+            return False
+
+    if not write_success:
+        handle_patch_failure()
+        return False
+
+    hash_after = file_hash(path)
+    resign_macos_bundle(path)
+    resign_macos_binary(path)
+    print()
+    step(t("Unlock Orchestrator role filter", "解除 Orchestrator 角色过滤限制"), True, RENDERER_ROLE_DESC)
+    print()
+    panel_rows = [
+        (t("Target", "目标文件"), os.path.basename(path)),
+        (t("Orchestrator", "编排器解限"), RENDERER_ROLE_DESC),
+    ]
+    if hash_before and hash_after:
+        panel_rows.append((t("Before", "修补前哈希"), f"{hash_before[:8]}...{hash_before[56:]}"))
+        panel_rows.append((t("After", "修补后哈希"), f"{hash_after[:8]}...{hash_after[56:]}"))
+    print_panel(t("ORCHESTRATOR UNLOCK COMPLETE", "Orchestrator 解限完成"), panel_rows)
+    hint(t("Restart Antigravity APP for the changes to take effect.", "请重启 Antigravity APP 使修改生效。"))
+    return True
+
+
 def do_restore_manager(path):
     from patcher.cli import confirmed
 
@@ -750,10 +953,15 @@ def do_restore_manager(path):
             hint(t("Restore cancelled.", "已取消还原操作。"))
             return
 
-    bak_status, _ = get_status(bak)
-    if bak_status in ("patched", "partial"):
-        warn(t(f"Backup file itself appears to be {bak_status} (not a clean original)!", f"备份文件本身处于 {bak_status} 状态（并非纯净原件）！"))
-        if not confirmed(t(f"Restore this {bak_status} backup anyway?", f"是否仍然还原这份 {bak_status} 备份？")):
+    bak_detail = get_detailed_status(bak)
+    bak_status = bak_detail["status"]
+    bak_orch = bak_detail["orch_state"]
+    if bak_status in ("patched", "partial") or bak_orch in ("patched", "partial"):
+        warn(t(
+            f"Backup file itself appears modified (auth={bak_status}, orchestrator={bak_orch})!",
+            f"备份文件本身包含修改（资格={bak_status}，编排器={bak_orch}），并非纯净原件！",
+        ))
+        if not confirmed(t("Restore this modified backup anyway?", "是否仍然还原这份已修改的备份？")):
             hint(t("Restore cancelled.", "已取消还原操作。"))
             return
     elif bak_status == "unknown":
@@ -762,9 +970,11 @@ def do_restore_manager(path):
             hint(t("Restore cancelled.", "已取消还原操作。"))
             return
 
-    status, _ = get_status(path)
-    if status not in ("patched", "partial"):
-        warn(t("Antigravity APP is currently not patched — skipping restore.", "Antigravity APP 当前未打补丁 — 默认跳过还原。"))
+    cur_detail = get_detailed_status(path)
+    status = cur_detail["status"]
+    orch_status = cur_detail["orch_state"]
+    if status not in ("patched", "partial") and orch_status not in ("patched", "partial"):
+        warn(t("Antigravity APP is currently not patched — skipping restore.", "Antigravity APP 当前未打补丁或解限 — 默认跳过还原。"))
         if not confirmed(t("Restore from backup anyway?", "是否仍然从备份覆盖还原？")):
             hint(t("Restore cancelled.", "已取消还原操作。"))
             return

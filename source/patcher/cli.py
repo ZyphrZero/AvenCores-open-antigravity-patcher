@@ -8,6 +8,7 @@ from patcher.constants import (
     COLOR_GREEN,
     COLOR_YELLOW,
     COLOR_RED,
+    COLOR_MAGENTA,
     COLOR_BOLD,
     COLOR_DIM,
     COLOR_WHITE,
@@ -53,14 +54,21 @@ from patcher.ide.patcher import is_already_patched, do_patch, do_restore
 from patcher.agy.discovery import find_agy_binary, resolve_agy_path
 from patcher.agy.patcher import (
     get_status as get_agy_status,
+    get_status_from_bytes as get_agy_status_from_bytes,
+    get_detailed_status as get_agy_detailed_status,
+    get_orchestrator_status as get_agy_orch_status,
+    get_orchestrator_status_from_bytes as get_agy_orch_status_from_bytes,
     do_patch_agy,
+    do_patch_agy_orchestrator,
     do_restore_agy,
 )
 
 from patcher.manager.discovery import find_manager_binary, resolve_manager_path, get_antigravity_version
 from patcher.manager.patcher import (
     get_detailed_status as get_mgr_detailed_status,
+    get_manager_orchestrator_status as get_mgr_orch_status,
     do_patch_manager,
+    do_patch_manager_orchestrator,
     do_restore_manager,
 )
 
@@ -255,8 +263,22 @@ def _kv(label, value_text, value_color):
     print(f"      {label}{' ' * pad}{color(value_text, value_color)}")
 
 
-def _format_agy_patch_label(path):
-    st, _ = get_agy_status(path)
+def _format_orch_status_label(state):
+    if state == "patched":
+        return t("unlocked", "已解限"), COLOR_GREEN
+    if state == "partial":
+        return t(
+            "partially unlocked (run ORCHESTRATOR -> 5)",
+            "部分已解限（请执行 编排器解限 -> 5）",
+        ), COLOR_YELLOW
+    if state == "unpatched":
+        return t("locked (default)", "未解限（官方默认）"), COLOR_YELLOW
+    if state == "not_applicable":
+        return t("not applicable (older build)", "不适用（旧版本）"), COLOR_DIM
+    return t("unsupported build", "不支持的构建版本"), COLOR_RED
+
+
+def _format_agy_patch_from_state(st):
     if st == "patched":
         return t("already patched", "已打补丁"), COLOR_GREEN
     if st == "partial":
@@ -266,25 +288,49 @@ def _format_agy_patch_label(path):
     return t("unsupported build (signature not found)", "不支持的构建版本（未找到特征签名）"), COLOR_RED
 
 
-def _format_vscode_backend_label(path):
+def _format_agy_patch_label(path):
+    st, _ = get_agy_status(path)
+    return _format_agy_patch_from_state(st)
+
+
+def _format_agy_info(path):
+    detail = get_agy_detailed_status(path)
+    return (
+        _format_agy_patch_from_state(detail["status"]),
+        _format_orch_status_label(detail["orch_state"]),
+    )
+
+
+def _format_vscode_backend_info(path):
     try:
         from patcher.ide.backend import transform_backend
         with open(path, "rb") as f:
             data = f.read()
+    except OSError:
+        err_lbl = (t("unreadable", "无法读取"), COLOR_RED)
+        return err_lbl, err_lbl
+
+    orch_lbl = _format_orch_status_label(get_agy_orch_status_from_bytes(data))
+    try:
         _, state, _ = transform_backend(data)
         if state == "patched":
-            return t("already patched (auth + CLI)", "已打补丁（认证 + CLI 门控）"), COLOR_GREEN
-        if state == "partial":
-            return t("partially patched (run PATCH -> 4 to complete)", "部分已修补（请执行 补丁 -> 4 补齐）"), COLOR_YELLOW
-        return t("not patched", "未打补丁"), COLOR_YELLOW
+            patch_lbl = (t("already patched (auth + CLI)", "已打补丁（认证 + CLI 门控）"), COLOR_GREEN)
+        elif state == "partial":
+            patch_lbl = (t("partially patched (run PATCH -> 4 to complete)", "部分已修补（请执行 补丁 -> 4 补齐）"), COLOR_YELLOW)
+        else:
+            patch_lbl = (t("not patched", "未打补丁"), COLOR_YELLOW)
     except LookupError:
-        return _format_agy_patch_label(path)
-    except OSError:
-        return t("unreadable", "无法读取"), COLOR_RED
+        patch_lbl = _format_agy_patch_from_state(get_agy_status_from_bytes(data))
+    except ValueError:
+        patch_lbl = (t("unsupported build (signature not found)", "不支持的构建版本（未找到特征签名）"), COLOR_RED)
+    return patch_lbl, orch_lbl
 
 
-def _format_mgr_patch_label(path):
-    detail = get_mgr_detailed_status(path)
+def _format_vscode_backend_label(path):
+    return _format_vscode_backend_info(path)[0]
+
+
+def _format_mgr_patch_from_detail(detail):
     st = detail["status"]
     cstate = detail["client_state"]
     if st == "patched":
@@ -292,7 +338,7 @@ def _format_mgr_patch_label(path):
             return t("already patched (auth + client gate)", "已打补丁（认证 + 客户端双门控）"), COLOR_GREEN
         return t("already patched", "已打补丁"), COLOR_GREEN
     if st == "partial":
-        if detail["auth_state"] == "patched":
+        if detail["auth_state"] == "patched" and cstate != "patched":
             return t(
                 "partially patched (missing client gate — run PATCH -> 2)",
                 "部分已修补（缺少客户端门控 — 请执行 补丁 -> 2）",
@@ -303,6 +349,18 @@ def _format_mgr_patch_label(path):
             return t("not patched (app updated — re-apply patch)", "未打补丁（应用已更新 — 请重新应用补丁）"), COLOR_YELLOW
         return t("not patched", "未打补丁"), COLOR_YELLOW
     return t("unsupported build (signature not found)", "不支持的构建版本（未找到特征签名）"), COLOR_RED
+
+
+def _format_mgr_patch_label(path):
+    return _format_mgr_patch_from_detail(get_mgr_detailed_status(path))
+
+
+def _format_mgr_info(path):
+    detail = get_mgr_detailed_status(path)
+    return (
+        _format_mgr_patch_from_detail(detail),
+        _format_orch_status_label(detail.get("orch_state", "unknown")),
+    )
 
 
 def _format_component_state(state):
@@ -323,6 +381,7 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
     lbl_target = t("Target:", "目标:")
     lbl_status = t("Status:", "状态:")
     lbl_patch = t("Patch:", "补丁:")
+    lbl_orch = t("Orch:", "编排器:")
     lbl_version = t("Version:", "版本:")
     lbl_size = t("Size:", "大小:")
     txt_not_found_cap = t("Not found", "未找到")
@@ -371,8 +430,9 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
     _kv(lbl_target, manager_path if manager_path else txt_not_found_cap, COLOR_CYAN)
     if manager_path and os.path.isfile(manager_path):
         _kv(lbl_status, txt_found, COLOR_GREEN)
-        mgr_label, mgr_color = _format_mgr_patch_label(manager_path)
+        (mgr_label, mgr_color), (mgr_orch_label, mgr_orch_color) = _format_mgr_info(manager_path)
         _kv(lbl_patch, mgr_label, mgr_color)
+        _kv(lbl_orch, mgr_orch_label, mgr_orch_color)
 
         ver_str = get_antigravity_version(manager_path)
         _kv(lbl_version, ver_str if ver_str else t("not detected", "未检测到"),
@@ -390,8 +450,9 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
     _kv(lbl_target, agy_path if agy_path else txt_not_found_cap, COLOR_CYAN)
     if agy_path and os.path.isfile(agy_path):
         _kv(lbl_status, txt_found, COLOR_GREEN)
-        agy_label, agy_color = _format_agy_patch_label(agy_path)
+        (agy_label, agy_color), (agy_orch_label, agy_orch_color) = _format_agy_info(agy_path)
         _kv(lbl_patch, agy_label, agy_color)
+        _kv(lbl_orch, agy_orch_label, agy_orch_color)
         size = file_size(agy_path)
         _kv(lbl_size, format_bytes(size), COLOR_GREEN if size > 0 else COLOR_YELLOW)
     else:
@@ -422,8 +483,9 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
     _kv(t("AGY Bin:", "AGY 后端:"), vscode_agy_path if vscode_agy_path else txt_not_found_cap, COLOR_CYAN)
     if vscode_agy_path and os.path.isfile(vscode_agy_path):
         _kv(lbl_status, txt_found, COLOR_GREEN)
-        vbin_label, vbin_color = _format_vscode_backend_label(vscode_agy_path)
+        (vbin_label, vbin_color), (vbin_orch_label, vbin_orch_color) = _format_vscode_backend_info(vscode_agy_path)
         _kv(lbl_patch, vbin_label, vbin_color)
+        _kv(lbl_orch, vbin_orch_label, vbin_orch_color)
         size = file_size(vscode_agy_path)
         _kv(lbl_size, format_bytes(size), COLOR_GREEN if size > 0 else COLOR_YELLOW)
     else:
@@ -451,15 +513,17 @@ def show_about():
     print()
     hint(t("Features:", "核心特性："))
     print(f"   • {color('Antigravity IDE patch', COLOR_GREEN)} — {t('main.js isGoogleInternal bypass & 2.9+ backend', 'main.js isGoogleInternal 与 2.9+ 捆绑后端修补')}")
-    print(f"   • {color('Antigravity APP patch', COLOR_GREEN)} — {t('language_server dual-gate patch (2.35.1+ / 2.37.0+)', 'language_server 双门控修补 (2.35.1+ / 2.37.0+)')}")
-    print(f"   • {color('Antigravity CLI patch', COLOR_GREEN)} — {t('agy multi-gate eligibility check bypass', 'agy 多架构双链路资格门控修补')}")
-    print(f"   • {color('Backup & Restore', COLOR_GREEN)}     — {t('atomic, verifiable, reversible modifications', '原子替换、备份校验与无损一键还原')}")
+    print(f"   • {color('Antigravity APP patch', COLOR_GREEN)} — {t('language_server auth & client eligibility gates', 'language_server 认证与客户端资格双门控修补')}")
+    print(f"   • {color('Antigravity CLI patch', COLOR_GREEN)} — {t('agy multi-gate eligibility & embedded server auth', 'agy 多架构双链路资格门控与内嵌服务认证修补')}")
+    print(f"   • {color('Orchestrator unlock', COLOR_MAGENTA)}   — {t('standalone role candidate unlock (APP / CLI / backend)', '独立解开 APP / CLI / 捆绑后端 Orchestrator 角色候选限制')}")
+    print(f"   • {color('Backup & Restore', COLOR_GREEN)}      — {t('atomic, verifiable, reversible modifications', '原子替换、备份校验与无损一键还原')}")
     print()
     repo_link = link(GITHUB_REPO_URL, GITHUB_REPO, COLOR_CYAN, COLOR_UNDERLINE)
     attr_link = link("https://github.com/QNIX-Dev/eligibility-antigravity-patcher", "eligibility-antigravity-patcher", COLOR_CYAN, COLOR_UNDERLINE)
+    orch_link = link("https://github.com/Fanch-hui/agy-lab", "agy-lab", COLOR_CYAN, COLOR_UNDERLINE)
     hint(t("Repository & License:", "代码仓库与开源协议："))
     print(f"   • GitHub:  {repo_link}")
-    print(f"   • {t('License', '许可证')}: GPL-3.0 (Upstream: AvenCores / trustybird; Attribution: {attr_link} / MIT)")
+    print(f"   • {t('License', '许可证')}: GPL-3.0 (Upstream: AvenCores / trustybird; Attribution: {attr_link}, {orch_link} / MIT)")
 
 
 
@@ -485,6 +549,225 @@ def set_vscode_agy_path(new_path):
     frame = sys._getframe(2)
     if frame.f_code.co_name == "run_cli":
         frame.f_locals["vscode_agy_path"] = new_path
+
+
+def _same_file_path(path_a, path_b):
+    if not path_a or not path_b:
+        return False
+    try:
+        if os.path.exists(path_a) and os.path.exists(path_b):
+            return os.path.samefile(path_a, path_b)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.abspath(path_a)) == os.path.normcase(os.path.abspath(path_b))
+
+
+def _print_orchestrator_targets(manager_path, agy_path, vscode_agy_path):
+    lbl_orch = t("Orch:", "编排器:")
+    txt_not_found = t("Not found", "未找到")
+
+    print_menu_section(t("ORCHESTRATOR TARGETS", "ORCHESTRATOR 解限目标"))
+    # 1. Antigravity APP
+    _kv(t("APP:", "APP:"), manager_path if manager_path else txt_not_found, COLOR_CYAN)
+    if manager_path and os.path.isfile(manager_path):
+        lbl, col = _format_orch_status_label(get_mgr_orch_status(manager_path))
+        _kv(lbl_orch, lbl, col)
+
+    # 2. Antigravity CLI
+    _kv(t("CLI:", "CLI:"), agy_path if agy_path else txt_not_found, COLOR_CYAN)
+    if agy_path and os.path.isfile(agy_path):
+        lbl, col = _format_orch_status_label(get_agy_orch_status(agy_path))
+        _kv(lbl_orch, lbl, col)
+
+    # 3. IDE / VS Code bundled backend
+    _kv(t("Backend:", "捆绑后端:"), vscode_agy_path if vscode_agy_path else txt_not_found, COLOR_CYAN)
+    if vscode_agy_path and os.path.isfile(vscode_agy_path):
+        if _same_file_path(agy_path, vscode_agy_path):
+            _kv(lbl_orch, t("same binary as CLI", "与 CLI 为同一二进制"), COLOR_DIM)
+        else:
+            lbl, col = _format_orch_status_label(get_agy_orch_status(vscode_agy_path))
+            _kv(lbl_orch, lbl, col)
+    print()
+
+
+def _run_orchestrator_menu(manager_path, agy_path, vscode_agy_path):
+    """Standalone interactive submenu for Orchestrator role candidate unlocking."""
+    while True:
+        clear_screen()
+        print_banner()
+        _print_orchestrator_targets(manager_path, agy_path, vscode_agy_path)
+
+        print_menu_section(t("ORCHESTRATOR ROLE UNLOCK", "ORCHESTRATOR 角色解限（独立功能）"))
+        print_menu_row(
+            "1",
+            t("Unlock Antigravity APP", "解限 Antigravity APP"),
+            t("language_server embedded renderer", "内嵌渲染器 main.js"),
+            COLOR_MAGENTA,
+        )
+        print_menu_row(
+            "2",
+            t("Unlock Antigravity CLI (agy)", "解限 Antigravity CLI (agy)"),
+            t("Go CLI + embedded Hub UI", "CLI 角色逻辑与内嵌 Hub"),
+            COLOR_MAGENTA,
+        )
+        print_menu_row(
+            "3",
+            t("Unlock IDE / VS Code backend", "解限 IDE / VS Code 捆绑后端"),
+            t("~/.gemini/bin/agy binary", "~/.gemini/bin/agy 后端"),
+            COLOR_MAGENTA,
+        )
+        print_menu_row(
+            "4",
+            t("Unlock all detected targets", "一键解限全部已定位目标"),
+            t("APP + CLI + bundled backend", "批量解限全部已发现目标"),
+            COLOR_GREEN,
+        )
+        print_menu_row(
+            "5",
+            t("Restore from .agybak backup", "从 .agybak 备份还原"),
+            t("reverts entire binary to original", "将二进制恢复为官方原版"),
+            COLOR_YELLOW,
+        )
+        print()
+        print_menu_row("0", t("Back", "返回"), t("return to main menu", "返回主菜单"), COLOR_RED)
+        print_menu_footer(t(
+            "Independent of PATCH (1-4); order does not matter and original .agybak is preserved.",
+            "与「应用补丁 (1-4)」完全独立，执行顺序任意，自动保留纯净 .agybak 原始备份。",
+        ))
+
+        sub_choice = _read_console_line(
+            color(t("\n  Select option > ", "\n  请选择操作编号 > "), COLOR_CYAN, COLOR_BOLD)
+        ).strip()
+        if sub_choice == "0":
+            return manager_path, agy_path, vscode_agy_path
+        if sub_choice == "":
+            continue
+        if sub_choice not in ("1", "2", "3", "4", "5"):
+            print()
+            err(t("Invalid choice", "无效的选项编号"))
+            print()
+            pause(t("  Press Enter to continue...", "  按 Enter 键继续..."))
+            continue
+
+        clear_screen()
+        print_banner()
+        if sub_choice == "1":
+            if manager_path and os.path.isfile(manager_path):
+                do_patch_manager_orchestrator(manager_path)
+            else:
+                new_p = offer_download_and_block("Antigravity APP", target_type="manager")
+                if new_p:
+                    manager_path = new_p
+                    do_patch_manager_orchestrator(manager_path)
+        elif sub_choice == "2":
+            if agy_path and os.path.isfile(agy_path):
+                do_patch_agy_orchestrator(agy_path, copy_to_user_bin=True)
+            else:
+                new_p = offer_download_and_block("Antigravity CLI", target_type="agy")
+                if new_p:
+                    agy_path = new_p
+                    do_patch_agy_orchestrator(agy_path, copy_to_user_bin=True)
+        elif sub_choice == "3":
+            if not vscode_agy_path or not os.path.isfile(vscode_agy_path):
+                vscode_agy_path = find_gemini_antigravity_binary()
+            if vscode_agy_path and os.path.isfile(vscode_agy_path):
+                do_patch_agy_orchestrator(vscode_agy_path, copy_to_user_bin=False)
+            else:
+                err(t(
+                    f"Bundled backend binary not found ({describe_gemini_binary_path()}).",
+                    f"未找到捆绑后端二进制（{describe_gemini_binary_path()}）。",
+                ))
+                hint(t(
+                    "Start Antigravity IDE / VS Code extension once to download it, or set it via Option 12 -> 5.",
+                    "请先启动一次 Antigravity IDE 或 VS Code 扩展使其完成下载，或通过主菜单 12 -> 5 手动指定。",
+                ))
+        elif sub_choice == "4":
+            if not vscode_agy_path or not os.path.isfile(vscode_agy_path):
+                vscode_agy_path = find_gemini_antigravity_binary()
+            targets = []
+            if manager_path and os.path.isfile(manager_path):
+                targets.append(("APP", manager_path))
+            if agy_path and os.path.isfile(agy_path):
+                targets.append(("CLI", agy_path))
+            if (
+                vscode_agy_path
+                and os.path.isfile(vscode_agy_path)
+                and not _same_file_path(agy_path, vscode_agy_path)
+            ):
+                targets.append(("BACKEND", vscode_agy_path))
+
+            if not targets:
+                warn(t(
+                    "No Antigravity APP, CLI, or bundled backend targets were detected.",
+                    "未自动检测到任何 Antigravity APP、CLI 或捆绑后端目标。",
+                ))
+                hint(t("Specify a target path via Option 12 first.", "请先通过主菜单 12 手动指定目标路径。"))
+            else:
+                succeeded = 0
+                for idx, (kind, target_path) in enumerate(targets, 1):
+                    if idx > 1:
+                        print()
+                    label = {
+                        "APP": "ANTIGRAVITY APP",
+                        "CLI": "ANTIGRAVITY CLI",
+                        "BACKEND": t("IDE / VS CODE BUNDLED BACKEND", "IDE / VS CODE 捆绑后端"),
+                    }[kind]
+                    print_menu_section(f"[{idx}/{len(targets)}] {label}")
+                    if kind == "APP":
+                        if do_patch_manager_orchestrator(target_path):
+                            succeeded += 1
+                    elif kind == "CLI":
+                        if do_patch_agy_orchestrator(target_path, copy_to_user_bin=True):
+                            succeeded += 1
+                    else:
+                        if do_patch_agy_orchestrator(target_path, copy_to_user_bin=False):
+                            succeeded += 1
+                print()
+                ok(t(
+                    f"Orchestrator batch unlock finished: {succeeded}/{len(targets)} target(s) succeeded.",
+                    f"Orchestrator 批量解限完成：{succeeded}/{len(targets)} 个目标成功。",
+                ))
+        elif sub_choice == "5":
+            if not vscode_agy_path or not os.path.isfile(vscode_agy_path):
+                vscode_agy_path = find_gemini_antigravity_binary()
+            restorable = []
+            if manager_path and os.path.isfile(manager_path) and os.path.exists(manager_path + ".agybak"):
+                restorable.append(("APP", manager_path))
+            if agy_path and os.path.isfile(agy_path) and os.path.exists(agy_path + ".agybak"):
+                restorable.append(("CLI", agy_path))
+            if (
+                vscode_agy_path
+                and os.path.isfile(vscode_agy_path)
+                and os.path.exists(vscode_agy_path + ".agybak")
+                and not _same_file_path(agy_path, vscode_agy_path)
+            ):
+                restorable.append(("BACKEND", vscode_agy_path))
+
+            if not restorable:
+                warn(t(
+                    "No .agybak backups found for any Orchestrator target.",
+                    "未找到任何 Orchestrator 目标的 .agybak 备份文件。",
+                ))
+            else:
+                hint(t(
+                    "Note: restoring .agybak reverts the entire binary to original (including eligibility patches if applied).",
+                    "提示：从 .agybak 还原会将对应二进制完整恢复为官方原版（若同时打了资格补丁也会一并还原）。",
+                ))
+                for idx, (kind, target_path) in enumerate(restorable, 1):
+                    print()
+                    label = {
+                        "APP": "ANTIGRAVITY APP",
+                        "CLI": "ANTIGRAVITY CLI",
+                        "BACKEND": t("IDE / VS CODE BUNDLED BACKEND", "IDE / VS CODE 捆绑后端"),
+                    }[kind]
+                    print_menu_section(f"[{idx}/{len(restorable)}] {label}")
+                    if kind == "APP":
+                        do_restore_manager(target_path)
+                    else:
+                        do_restore_agy(target_path)
+
+        print()
+        pause(t("  Press Enter to return to Orchestrator menu...", "  按 Enter 键返回 Orchestrator 菜单..."))
 
 
 def do_patch_vscode_flow(vscode_path, vscode_agy_path, set_js_cb=None, set_agy_cb=None):
@@ -652,22 +935,25 @@ def run_cli(argv=None):
     while True:
         print_menu_section(t("PATCH", "应用补丁 (PATCH)"))
         print_menu_row("1", t("Antigravity IDE patch", "修补 Antigravity IDE"), t("bypass region lock (isGoogleInternal)", "解除 main.js 与捆绑后端门控"), COLOR_GREEN)
-        print_menu_row("2", t("Antigravity APP patch", "修补 Antigravity APP"), t("patch language_server binary", "修补 language_server 双门控"), COLOR_GREEN)
-        print_menu_row("3", t("Antigravity CLI (agy) patch", "修补 Antigravity CLI (agy)"), t("unlock agy tool", "解除 agy 资格校验门控"), COLOR_GREEN)
+        print_menu_row("2", t("Antigravity APP patch", "修补 Antigravity APP"), t("patch language_server (auth + client)", "修补 language_server 认证与资格门控"), COLOR_GREEN)
+        print_menu_row("3", t("Antigravity CLI (agy) patch", "修补 Antigravity CLI (agy)"), t("unlock agy CLI eligibility gates", "解除 agy 资格与内嵌服务门控"), COLOR_GREEN)
         print_menu_row("4", t("Antigravity VS Code Patch", "修补 Antigravity VS Code 扩展"), t("patch google.google-antigravity extension.js + agy binary", "修补 extension.js 与 agy 后端"), COLOR_GREEN)
 
+        print_menu_section(t("ORCHESTRATOR", "ORCHESTRATOR 角色解限（独立功能）"))
+        print_menu_row("5", t("Orchestrator role unlock", "Orchestrator 角色解限"), t("APP / CLI / backend (or press O)", "独立解限 APP / CLI / 捆绑后端 (或按 O)"), COLOR_MAGENTA)
+
         print_menu_section(t("RESTORE", "还原备份 (RESTORE)"))
-        print_menu_row("5", "Antigravity IDE", t("from backup", "从备份还原"), COLOR_YELLOW)
-        print_menu_row("6", "Antigravity APP", t("from backup", "从备份还原"), COLOR_YELLOW)
-        print_menu_row("7", "Antigravity CLI", t("from backup", "从备份还原"), COLOR_YELLOW)
-        print_menu_row("8", t("Antigravity VS Code extension", "Antigravity VS Code 扩展"), t("from backup", "从备份还原"), COLOR_YELLOW)
+        print_menu_row("6", "Antigravity IDE", t("from backup", "从备份还原"), COLOR_YELLOW)
+        print_menu_row("7", "Antigravity APP", t("from backup", "从备份还原"), COLOR_YELLOW)
+        print_menu_row("8", "Antigravity CLI", t("from backup", "从备份还原"), COLOR_YELLOW)
+        print_menu_row("9", t("Antigravity VS Code extension", "Antigravity VS Code 扩展"), t("from backup", "从备份还原"), COLOR_YELLOW)
 
         print_menu_section(t("TOOLS", "辅助工具 (TOOLS)"))
-        print_menu_row("9", t("Check for updates", "检查更新"), t("check GitHub releases", "检查 GitHub 最新版本"), COLOR_CYAN)
-        print_menu_row("10", t("Open GitHub repository", "打开 GitHub 仓库"), t("source & updates", "源码与更新发布"), COLOR_CYAN)
-        print_menu_row("11", t("Select custom path", "自定义目标路径"), t("override auto-detected target", "手动覆盖自动检测路径"), COLOR_CYAN)
-        print_menu_row("12", t("About program", "关于本程序"), t("information & author links", "版本信息与致谢"), COLOR_CYAN)
-        print_menu_row("13", t("Language / 切换中文", "语言切换 / Language"), t("English -> 简体中文 (or press L)", "简体中文 -> English (或按 L)"), COLOR_CYAN)
+        print_menu_row("10", t("Check for updates", "检查更新"), t("check GitHub releases", "检查 GitHub 最新版本"), COLOR_CYAN)
+        print_menu_row("11", t("Open GitHub repository", "打开 GitHub 仓库"), t("source & updates", "源码与更新发布"), COLOR_CYAN)
+        print_menu_row("12", t("Select custom path", "自定义目标路径"), t("override auto-detected target", "手动覆盖自动检测路径"), COLOR_CYAN)
+        print_menu_row("13", t("About program", "关于本程序"), t("information & author links", "版本信息与致谢"), COLOR_CYAN)
+        print_menu_row("14", t("Language / 切换中文", "语言切换 / Language"), t("English -> 简体中文 (or press L)", "简体中文 -> English (或按 L)"), COLOR_CYAN)
 
         print()
         print_menu_row("0", t("Exit", "退出"), t("quit the patcher", "退出补丁工具"), COLOR_RED)
@@ -686,7 +972,7 @@ def run_cli(argv=None):
             continue
 
         low_choice = choice.lower()
-        if low_choice in ("13", "l", "lang"):
+        if low_choice in ("14", "l", "lang"):
             toggle_lang(persist=True)
             redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path,
                                vscode_agy_path, show_search_line=searched)
@@ -696,8 +982,15 @@ def run_cli(argv=None):
             redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path,
                                vscode_agy_path, show_search_line=searched)
             continue
+        if low_choice in ("5", "o", "orch", "orchestrator"):
+            manager_path, agy_path, vscode_agy_path = _run_orchestrator_menu(
+                manager_path, agy_path, vscode_agy_path
+            )
+            redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path,
+                               vscode_agy_path, show_search_line=searched)
+            continue
 
-        valid_choices = {str(i) for i in range(1, 13)}
+        valid_choices = {str(i) for i in range(1, 14) if i != 5}
         if choice not in valid_choices:
             err(t("Invalid choice", "无效的选项编号"))
             print()
@@ -740,29 +1033,29 @@ def run_cli(argv=None):
         elif choice == "4":
             do_patch_vscode_flow(vscode_path, vscode_agy_path,
                                  set_js_cb=set_vscode_path, set_agy_cb=set_vscode_agy_path)
-        elif choice == "5":
+        elif choice == "6":
             if main_js_path:
                 do_restore(main_js_path, show_search_line=searched)
             else:
-                err(t("Antigravity IDE path is not set. Please select custom path (Option 11) first.", "尚未设置 Antigravity IDE 路径，请先通过菜单 11 手动指定路径。"))
-        elif choice == "6":
+                err(t("Antigravity IDE path is not set. Please select custom path (Option 12) first.", "尚未设置 Antigravity IDE 路径，请先通过菜单 12 手动指定路径。"))
+        elif choice == "7":
             if manager_path:
                 do_restore_manager(manager_path)
             else:
-                err(t("Antigravity APP (language_server) path is not set. Please select custom path (Option 11) first.", "尚未设置 Antigravity APP (language_server) 路径，请先通过菜单 11 手动指定路径。"))
-        elif choice == "7":
+                err(t("Antigravity APP (language_server) path is not set. Please select custom path (Option 12) first.", "尚未设置 Antigravity APP (language_server) 路径，请先通过菜单 12 手动指定路径。"))
+        elif choice == "8":
             if agy_path:
                 do_restore_agy(agy_path)
             else:
-                err(t("Antigravity CLI path is not set. Please select custom path (Option 11) first.", "尚未设置 Antigravity CLI 路径，请先通过菜单 11 手动指定路径。"))
-        elif choice == "8":
+                err(t("Antigravity CLI path is not set. Please select custom path (Option 12) first.", "尚未设置 Antigravity CLI 路径，请先通过菜单 12 手动指定路径。"))
+        elif choice == "9":
             if vscode_path:
                 do_restore_vscode(vscode_path)
             else:
-                err(t("Antigravity VS Code extension path is not set. Please select custom path (Option 11) first.", "尚未设置 Antigravity VS Code 扩展路径，请先通过菜单 11 手动指定路径。"))
-        elif choice == "9":
-            check_for_updates(silent=False)
+                err(t("Antigravity VS Code extension path is not set. Please select custom path (Option 12) first.", "尚未设置 Antigravity VS Code 扩展路径，请先通过菜单 12 手动指定路径。"))
         elif choice == "10":
+            check_for_updates(silent=False)
+        elif choice == "11":
             print_target_info(main_js_path, manager_path, agy_path, vscode_path=vscode_path,
                               vscode_agy_path=vscode_agy_path, show_search_line=searched)
             print()
@@ -771,7 +1064,7 @@ def run_cli(argv=None):
                 ok(t(f"Opening: {color(GITHUB_REPO_URL, COLOR_CYAN)}", f"正在打开: {color(GITHUB_REPO_URL, COLOR_CYAN)}"))
             else:
                 cancel(t("Cancelled.", "已取消。"))
-        elif choice == "11":
+        elif choice == "12":
             while True:
                 redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path,
                                    vscode_agy_path, show_search_line=searched)
@@ -870,8 +1163,8 @@ def run_cli(argv=None):
                              err(t("Could not resolve a valid VS Code agy binary target.", "无法解析有效的 VS Code agy 二进制目标。"))
                      print()
                      pause()
-            handled = True
-        elif choice == "12":
+            handled = False
+        elif choice == "13":
             show_about()
 
         print()

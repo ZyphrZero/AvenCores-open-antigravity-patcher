@@ -45,6 +45,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from patcher.agy import patcher as agy  # noqa: E402
 from patcher.utils.atomic import apply_patches_to_data  # noqa: E402
+from patcher.utils.orchestrator import renderer_role_state  # noqa: E402
+
+try:
+    from patcher.ide.backend import transform_backend  # noqa: E402
+except ModuleNotFoundError:
+    transform_backend = None
 
 
 def _request_json(url):
@@ -205,7 +211,8 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                          "archives without CLI binary: %s" % self.problems)
 
     def test_signatures_known_and_unpatched(self):
-        """Every fresh official binary is detected as unpatched."""
+        """Every fresh official binary is detected as unpatched for both eligibility and Orchestrator."""
+        ver_parts = [int(p) for p in self.tag.lstrip("v").split(".") if p.isdigit()]
         for asset, path in self.cases:
             with self.subTest(asset=asset):
                 status, _gate = agy.get_status(path)
@@ -216,6 +223,13 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                 self.assertEqual(
                     status, "unpatched",
                     "expected fresh 'unpatched' binary in %s, got %r" % (asset, status))
+                orch_status = agy.get_orchestrator_status(path)
+                if tuple(ver_parts) >= (1, 5, 22):
+                    self.assertEqual(
+                        orch_status, "unpatched",
+                        "expected fresh Orchestrator 'unpatched' in %s, got %r" % (asset, orch_status))
+                else:
+                    self.assertIn(orch_status, ("unpatched", "not_applicable"))
 
     def test_modern_eligibility_gates_unique_per_arch(self):
         """1.5.21+ x64 & 1.5.22+ arm64: multi-gates match exactly once per arch without cross-arch hits."""
@@ -235,11 +249,24 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
             agy.CLI_EMBEDDED_AUTH_ARM64,
         ]
         if tuple(ver_parts) >= (1, 5, 22):
-            arm_gates.append(agy.CLI_GATE_ARM64_W8)
+            x64_gates.extend([
+                agy.CLI_ORCH_HEAD_X64,
+                agy.CLI_ORCH_SEEN_X64,
+                agy.CLI_ORCH_CMP_X64,
+            ])
+            arm_gates.extend([
+                agy.CLI_GATE_ARM64_W8,
+                agy.CLI_ORCH_HEAD_ARM64,
+                agy.CLI_ORCH_CMP1_ARM64,
+                agy.CLI_ORCH_CMP2_ARM64,
+            ])
 
         for asset, path in self.cases:
             with open(path, "rb") as f:
                 data = f.read()
+            if tuple(ver_parts) >= (1, 5, 22):
+                with self.subTest(asset=asset, gate="embedded renderer role filter"):
+                    self.assertEqual(renderer_role_state(data), "unpatched")
             is_x64 = "_x64" in asset
             is_arm64 = "_arm64" in asset
             expected = x64_gates if is_x64 else arm_gates if is_arm64 else []
@@ -260,22 +287,20 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                         gate.find(data)
 
     def test_patch_roundtrip_on_copies(self):
-        """Verify patch -> patched -> restore -> unpatched round-trip on temporary copies."""
+        """Verify decoupled eligibility, Orchestrator, and combined patch -> restore round-trips."""
         for asset, path in self.cases:
             with self.subTest(asset=asset):
                 with open(path, "rb") as f:
                     original = f.read()
+                orig_orch = agy.get_orchestrator_status_from_bytes(original)
 
                 with tempfile.NamedTemporaryFile(prefix="agy-copy-", delete=False) as tmp:
                     copy_path = tmp.name
                 try:
-                    with open(copy_path, "wb") as f:
-                        f.write(original)
-
-                    # Apply all mandatory and optional gates identically to do_patch_agy.
+                    # 1. Eligibility-only PATCH (must match transform_backend and leave Orchestrator untouched)
                     patches = []
                     data = bytearray(original)
-                    for gate_obj, label in agy.ALL_GATES:
+                    for gate_obj, _label in agy.ALL_GATES:
                         matches = gate_obj.resolve_all(data)
                         self.assertTrue(
                             matches, "%s: no gate matched fresh %s" % (asset, asset))
@@ -299,16 +324,49 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                                 patches.append((off, gate))
                     self.assertTrue(patches, "no patches collected for %s" % asset)
 
-                    patched = apply_patches_to_data(bytearray(original), patches)
-                    self.assertEqual(len(patched), len(original),
-                                     "patch changed file size for %s" % asset)
+                    elig_patched = bytes(apply_patches_to_data(bytearray(original), patches))
+                    self.assertEqual(len(elig_patched), len(original),
+                                     "eligibility patch changed file size for %s" % asset)
+                    if transform_backend is not None:
+                        backend_bytes, backend_state, _ = transform_backend(original)
+                        self.assertEqual(backend_state, "unpatched")
+                        self.assertEqual(
+                            elig_patched, backend_bytes,
+                            "do_patch_agy and transform_backend diverged on %s" % asset,
+                        )
                     with open(copy_path, "wb") as f:
-                        f.write(patched)
+                        f.write(elig_patched)
                     self.assertEqual(
                         agy.get_status(copy_path)[0], "patched",
-                        "patched binary not detected for %s" % asset)
+                        "eligibility-patched binary not detected for %s" % asset)
+                    self.assertEqual(
+                        agy.get_orchestrator_status(copy_path), orig_orch,
+                        "eligibility patch unexpectedly altered Orchestrator status for %s" % asset)
 
-                    # Restore byte-for-byte back to original.
+                    # 2. Standalone Orchestrator-only unlock (must leave eligibility untouched)
+                    orch_only, prev_orch, orch_applied = agy.transform_agy_orchestrator(original)
+                    self.assertEqual(prev_orch, orig_orch)
+                    self.assertEqual(len(orch_only), len(original),
+                                     "Orchestrator unlock changed file size for %s" % asset)
+                    with open(copy_path, "wb") as f:
+                        f.write(orch_only)
+                    self.assertEqual(
+                        agy.get_status(copy_path)[0], "unpatched",
+                        "Orchestrator unlock unexpectedly altered eligibility status for %s" % asset)
+                    if orig_orch == "unpatched":
+                        self.assertTrue(orch_applied)
+                        self.assertEqual(agy.get_orchestrator_status(copy_path), "patched")
+
+                    # 3. Combined Eligibility + Orchestrator unlock
+                    combined, _prev2, _applied2 = agy.transform_agy_orchestrator(elig_patched)
+                    self.assertEqual(len(combined), len(original))
+                    with open(copy_path, "wb") as f:
+                        f.write(combined)
+                    self.assertEqual(agy.get_status(copy_path)[0], "patched")
+                    if orig_orch == "unpatched":
+                        self.assertEqual(agy.get_orchestrator_status(copy_path), "patched")
+
+                    # 4. Restore byte-for-byte back to original
                     with open(copy_path, "wb") as f:
                         f.write(original)
                     with open(copy_path, "rb") as f:
@@ -316,6 +374,7 @@ class CliReleaseCompatibilityTests(unittest.TestCase):
                     self.assertEqual(
                         agy.get_status(copy_path)[0], "unpatched",
                         "restored binary not detected as unpatched for %s" % asset)
+                    self.assertEqual(agy.get_orchestrator_status(copy_path), orig_orch)
                 finally:
                     if os.path.exists(copy_path):
                         os.unlink(copy_path)

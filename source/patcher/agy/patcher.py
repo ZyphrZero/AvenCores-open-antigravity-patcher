@@ -32,6 +32,11 @@ from patcher.utils.file import (
 from patcher.utils.update import handle_patch_failure
 from patcher.utils.admin import terminate_processes
 from patcher.utils.atomic import atomic_replace, apply_patches_to_data
+from patcher.utils.orchestrator import (
+    RENDERER_ROLE_DESC,
+    apply_renderer_role_patch,
+    renderer_role_state,
+)
 
 BAK_EXT = ".agybak"
 
@@ -146,6 +151,45 @@ class Gate:
         return [self.resolve(data)]
 
 
+class AtomicGateGroup:
+    """Coupled sub-gates within one function that must all match and be patched together.
+
+    If none of the sub-gates match, `LookupError` is raised so `OPTIONAL_GATES` can treat
+    older builds without the target function as not applicable.  If only a subset matches
+    (or a sub-gate matches more than once), `ValueError` is raised to prevent half-patching
+    a refactored function.
+    """
+
+    def __init__(self, *gates, desc="", arch=None):
+        self.gates = gates
+        self.desc = desc
+        self.arch = arch
+
+    def resolve_all(self, data):
+        detected_arch = _detect_binary_arch(data)
+        if detected_arch and self.arch and self.arch != detected_arch:
+            raise LookupError("architecture mismatch")
+        results = []
+        missing = []
+        for g in self.gates:
+            try:
+                kind, offsets, concrete = g.resolve(data)
+                if len(offsets) != 1:
+                    raise ValueError(
+                        f"{concrete.desc}: expected 1 match, found {len(offsets)}"
+                    )
+                results.append((kind, offsets, concrete))
+            except LookupError as exc:
+                missing.append(exc)
+        if missing:
+            if len(missing) == len(self.gates):
+                raise missing[0]
+            raise ValueError(
+                f"{self.desc}: incomplete signature match ({len(results)}/{len(self.gates)} sub-gates)"
+            )
+        return results
+
+
 class MultiGate:
     """One logical gate whose machine code differs per CPU arch and per build
     (the CLI eligibility check compiles to distinct instructions on amd64 vs
@@ -169,7 +213,7 @@ class MultiGate:
             if detected_arch and getattr(g, "arch", None) and g.arch != detected_arch:
                 continue
             try:
-                matches.append(g.resolve(data))
+                matches.extend(g.resolve_all(data))
             except LookupError as e:
                 err = e
         if not matches:
@@ -319,6 +363,109 @@ CLI_EMBEDDED_AUTH_GATE = MultiGate(
     desc="embedded language_server auth",
 )
 
+# Gate 3 (optional when present): CLI Orchestrator role candidate unlock
+# (`jetski/cli/store/store.newOrchestratorRole`).  Partitions eligible catalogue models
+# into two disjoint passes: pass 0 collects `base == allowed[0]` (preserving Google's
+# default role model and effort selection), and pass 1 collects `base != allowed[0]`
+# (offering every other eligible model in both Orchestrator and Executor pickers without
+# duplicates while keeping Custom/BYOM/coordinator exclusions intact).
+CLI_ORCH_HEAD_X64 = Gate(
+    rb"\x48\x89\xda\x31\xff\xeb\x0c"
+    rb"\x48\x83\xc3\x10\x48\xff\xc7\x0f\x1f\x44\x00\x00"
+    rb"\x48\x39\xf9\x0f\x8e\x09\x04\x00\x00\x48\x89\xbc\x24\xe0\x00\x00\x00",
+    rb"\x48\x89\xda\x31\xff\xeb\x0c"
+    rb"\xb9\x02\x00\x00\x00\x48\xff\xc7\x0f\x1f\x40\x00"
+    rb"\x48\x39\xf9\x0f\x8e\x09\x04\x00\x00\x48\x89\xbc\x24\xe0\x00\x00\x00",
+    b"\xb9\x02\x00\x00\x00\x48\xff\xc7\x0f\x1f\x40\x00",
+    offset=7,
+    desc="orchestrator role loop 2-pass (x64)",
+    sig_anchor=b"\x48\x83\xc3\x10\x48\xff\xc7\x0f\x1f\x44\x00\x00",
+    arch="x64",
+)
+CLI_ORCH_SEEN_X64 = Gate(
+    rb"\x49\xc7\xc3\xff\xff\xff\xff\x4d\x85\xdb\x41\x0f\x9d\xc3\x45\x84\xdb"
+    rb"\x0f\x85\xbb\xfe\xff\xff\x4c\x8b\x18\x4c\x8b\x60\x08",
+    rb"\x49\xc7\xc3\xff\xff\xff\xff\x4d\x85\xdb\x41\x0f\x9d\xc3\x45\x84\xdb"
+    rb"\x0f\x1f\x44\x00\x00\x90\x4c\x8b\x18\x4c\x8b\x60\x08",
+    b"\x0f\x1f\x44\x00\x00\x90",
+    offset=17,
+    desc="orchestrator role dedup bypass (x64)",
+    sig_anchor=b"\x0f\x85\xbb\xfe\xff\xff",
+    arch="x64",
+)
+CLI_ORCH_CMP_X64 = Gate(
+    rb"\x48\x8b\x94\x24\xd8\x00\x00\x00\x48\x39\xd3\x74\x04\x31\xc0\xeb\x10"
+    rb"\x48\x89\xd9\x48\x8b\x9c\x24\x68\x02\x00\x00\xe8...."
+    rb"\x84\xc0\x0f\x84\x72\xfe\xff\xff\x48\x8b\x8c\x24\xc0\x02\x00\x00",
+    rb"\x48\x8b\x94\x24\xd8\x00\x00\x00\x48\x39\xd3\x74\x04\x31\xc0\xeb\x10"
+    rb"\x48\x89\xd9\x48\x8b\x9c\x24\x68\x02\x00\x00\xe8...."
+    rb"\x3a\x85\x40\xfe\xff\xff\x74\x97\x48\x8b\x8c\x24\xc0\x02\x00\x00",
+    b"\x3a\x85\x40\xfe\xff\xff\x74\x97",
+    offset=33,
+    desc="orchestrator role partition filter (x64)",
+    sig_anchor=b"\x84\xc0\x0f\x84\x72\xfe\xff\xff",
+    arch="x64",
+)
+CLI_ORCH_X64 = AtomicGateGroup(
+    CLI_ORCH_HEAD_X64,
+    CLI_ORCH_SEEN_X64,
+    CLI_ORCH_CMP_X64,
+    desc="orchestrator role unlock (x64)",
+    arch="x64",
+)
+
+_ARM64_ORCH_HEAD_ORIG = bytes.fromhex(
+    "21400091c60400915f0006eb6d110054"
+    "272040a968ffffb4e68300f9e15b01f9"
+    "e87700f9e74301f9e9031faa02000014"
+    "290500913f0106ebea0300546a10098b"
+)
+_ARM64_ORCH_HEAD_FIX = bytes.fromhex(
+    "420080d2c60400915f0006eb6d110054"
+    "272040a91f2003d5e68300f9e15b01f9"
+    "e87700f9e74301f92500001400008052"
+    "e68340f91f00066b6004005451000014"
+)
+CLI_ORCH_HEAD_ARM64 = Gate(
+    re.escape(_ARM64_ORCH_HEAD_ORIG),
+    re.escape(_ARM64_ORCH_HEAD_FIX),
+    _ARM64_ORCH_HEAD_FIX,
+    offset=0,
+    desc="orchestrator role loop & trampoline (arm64)",
+    sig_anchor=_ARM64_ORCH_HEAD_ORIG[:12],
+    arch="arm64",
+)
+CLI_ORCH_CMP1_ARM64 = Gate(
+    rb"\xe3\x77\x40\xf9\x5f\x00\x03\xeb\xa1\xfa\xff\x54\xe1\x43\x41\xf9...[\x94-\x97]",
+    rb"\xe3\x77\x40\xf9\x5f\x00\x03\xeb\xe1\xf5\xff\x54\xe1\x43\x41\xf9...[\x94-\x97]",
+    b"\xe1\xf5\xff\x54",
+    offset=8,
+    desc="orchestrator role len mismatch branch (arm64)",
+    sig_anchor=b"\xa1\xfa\xff\x54",
+    arch="arm64",
+)
+CLI_ORCH_CMP2_ARM64 = Gate(
+    rb"\xe1\x43\x41\xf9...[\x94-\x97]\x40\xfa\x07\x36\xfb\x23\x0b\x91\x60\x17\x40\xa9",
+    rb"\xe1\x43\x41\xf9...[\x94-\x97]\xad\xff\xff\x17\xfb\x23\x0b\x91\x60\x17\x40\xa9",
+    b"\xad\xff\xff\x17",
+    offset=8,
+    desc="orchestrator role memequal branch (arm64)",
+    sig_anchor=b"\x40\xfa\x07\x36",
+    arch="arm64",
+)
+CLI_ORCH_ARM64 = AtomicGateGroup(
+    CLI_ORCH_HEAD_ARM64,
+    CLI_ORCH_CMP1_ARM64,
+    CLI_ORCH_CMP2_ARM64,
+    desc="orchestrator role unlock (arm64)",
+    arch="arm64",
+)
+CLI_ORCH_GATE = MultiGate(
+    CLI_ORCH_X64,
+    CLI_ORCH_ARM64,
+    desc="orchestrator role unlock",
+)
+
 CLI_GATE_X64_ALL = MultiGate(
     CLI_GATE_X64,
     CLI_GATE_X64_RCX,
@@ -398,31 +545,130 @@ def is_locked(path):
         return True
 
 
+def get_status_from_bytes(data):
+    """Return eligibility-gate status ('patched' | 'partial' | 'unpatched' | 'unknown') on bytes/mmap."""
+    states = []
+    for gate, _ in ALL_GATES:
+        try:
+            for state, _offsets, _g in gate.resolve_all(data):
+                states.append(state)
+        except (LookupError, ValueError):
+            return "unknown"
+    for gate, _ in OPTIONAL_GATES:
+        try:
+            for state, _offsets, _g in gate.resolve_all(data):
+                states.append(state)
+        except LookupError:
+            pass
+        except ValueError:
+            return "unknown"
+    if all(s == "patched" for s in states):
+        return "patched"
+    if all(s == "unpatched" for s in states):
+        return "unpatched"
+    return "partial"
+
+
+def get_orchestrator_status_from_bytes(data):
+    """Return independent Orchestrator unlock status on agy bytes/mmap:
+    'patched' | 'partial' | 'unpatched' | 'not_applicable' | 'unknown'."""
+    states = []
+    try:
+        for state, _offsets, _g in CLI_ORCH_GATE.resolve_all(data):
+            states.append(state)
+    except LookupError:
+        pass
+    except ValueError:
+        return "unknown"
+
+    try:
+        ui_state = renderer_role_state(data)
+    except ValueError:
+        return "unknown"
+    if ui_state != "not_applicable":
+        states.append(ui_state)
+
+    if not states:
+        return "not_applicable"
+    if all(s == "patched" for s in states):
+        return "patched"
+    if all(s == "unpatched" for s in states):
+        return "unpatched"
+    return "partial"
+
+
+def get_orchestrator_status(path):
+    """Return independent Orchestrator unlock status for an agy binary path."""
+    if not path or not os.path.isfile(path):
+        return "unknown"
+    try:
+        with _mapped(path) as d:
+            return get_orchestrator_status_from_bytes(d)
+    except OSError:
+        return "unknown"
+
+
+def get_detailed_status(path):
+    """Return both eligibility and independent Orchestrator status in a single binary scan."""
+    res = {"status": "unknown", "orch_state": "unknown"}
+    if not path or not os.path.isfile(path):
+        return res
+    try:
+        with _mapped(path) as d:
+            res["status"] = get_status_from_bytes(d)
+            res["orch_state"] = get_orchestrator_status_from_bytes(d)
+    except OSError:
+        pass
+    return res
+
+
+def transform_agy_orchestrator(data):
+    """Apply only Orchestrator role unlock gates (Go CLI + embedded Hub UI) to `data`.
+
+    Returns `(updated_bytes, prev_status, applied)` where:
+      - `prev_status` is `'unpatched' | 'partial' | 'patched' | 'not_applicable'`;
+      - `applied` is `[(offset, description), ...]`.
+    Raises `ValueError` on corrupted/incomplete Orchestrator gate signatures.
+    """
+    gates = []
+    try:
+        for state, offsets, concrete in CLI_ORCH_GATE.resolve_all(data):
+            gates.extend((state, off, concrete) for off in offsets)
+    except LookupError:
+        pass
+
+    ui_state = renderer_role_state(data)
+    states = [s for s, _, _ in gates]
+    if ui_state != "not_applicable":
+        states.append(ui_state)
+
+    if not states:
+        return data, "not_applicable", []
+
+    if all(s == "patched" for s in states):
+        return data, "patched", []
+    prev_status = "unpatched" if all(s == "unpatched" for s in states) else "partial"
+
+    changed = bytearray(data)
+    applied = []
+    for g_state, off, gate in gates:
+        if g_state == "unpatched":
+            changed[off : off + len(gate.fix)] = gate.fix
+            applied.append((off, gate.desc))
+    if ui_state in ("unpatched", "partial"):
+        changed, ui_applied, ui_spans = apply_renderer_role_patch(changed)
+        if ui_applied == "applied" and ui_spans:
+            applied.append((ui_spans[1][0], RENDERER_ROLE_DESC))
+    return bytes(changed), prev_status, applied
+
+
 def get_status(path):
-    """Return ('patched' | 'partial' | 'unpatched' | 'unknown', None) without raising.
-    Reports 'patched' only when all matched mandatory and optional gates are applied."""
+    """Return ('patched' | 'partial' | 'unpatched' | 'unknown', None) for eligibility gates only."""
     if not path or not os.path.isfile(path):
         return ("unknown", None)
     try:
         with _mapped(path) as d:
-            states = []
-            for gate, _ in ALL_GATES:
-                try:
-                    for state, _offsets, _g in gate.resolve_all(d):
-                        states.append(state)
-                except LookupError:
-                    return ("unknown", None)
-            for gate, _ in OPTIONAL_GATES:
-                try:
-                    for state, _offsets, _g in gate.resolve_all(d):
-                        states.append(state)
-                except LookupError:
-                    pass
-            if all(s == "patched" for s in states):
-                return ("patched", None)
-            if all(s == "unpatched" for s in states):
-                return ("unpatched", None)
-            return ("partial", None)
+            return (get_status_from_bytes(d), None)
     except OSError:
         return ("unknown", None)
 
@@ -526,23 +772,29 @@ def do_patch_agy(path):
         patches = []
         any_patched = False
         force_repatch = False
+        orch_state = "not_applicable"
         try:
             with _mapped(path) as d:
                 had_authenticode = _has_pe_authenticode(d)
+                orch_state = get_orchestrator_status_from_bytes(d)
                 all_patched = True
                 resolved_groups = []
                 for gate_obj, gate_label in ALL_GATES:
                     try:
                         resolved_groups.append(gate_obj.resolve_all(d))
-                    except LookupError as e:
+                    except (LookupError, ValueError) as e:
                         err(f"{gate_label}: {e}")
                         handle_patch_failure()
                         return
-                for gate_obj, _ in OPTIONAL_GATES:
+                for gate_obj, gate_label in OPTIONAL_GATES:
                     try:
                         resolved_groups.append(gate_obj.resolve_all(d))
                     except LookupError:
                         pass
+                    except ValueError as e:
+                        err(f"{gate_label}: {e}")
+                        handle_patch_failure()
+                        return
 
                 for matches in resolved_groups:
                     for kind, offsets, g in matches:
@@ -572,8 +824,10 @@ def do_patch_agy(path):
         if not patches:
             return
 
+        # Only refresh .agybak when neither eligibility nor Orchestrator gates were previously applied.
+        refresh_backup = (not any_patched and orch_state in ("unpatched", "not_applicable"))
         try:
-            _make_backup(path, refresh_allowed=not any_patched)
+            _make_backup(path, refresh_allowed=refresh_backup)
         except (PermissionError, OSError) as e:
             err(t(f"Backup error: {e}", f"创建备份失败: {e}"))
             if sys.platform == "darwin":
@@ -588,7 +842,12 @@ def do_patch_agy(path):
         try:
             source_path = path
             bak = path + BAK_EXT
-            if force_repatch and os.path.isfile(bak) and file_size(bak) == file_size(path):
+            if (
+                force_repatch
+                and orch_state in ("unpatched", "not_applicable")
+                and os.path.isfile(bak)
+                and file_size(bak) == file_size(path)
+            ):
                 if get_status(bak)[0] == "unpatched":
                     source_path = bak
                     patches = []
@@ -679,6 +938,145 @@ def do_patch_agy(path):
     hint(t("Restart Antigravity CLI for the change to take effect.", "请重启 Antigravity CLI 使修改生效。"))
 
 
+def do_patch_agy_orchestrator(path, copy_to_user_bin=True):
+    """Independently unlock Orchestrator role selection in agy (Go CLI + embedded Hub UI)."""
+    from patcher.cli import confirmed
+    from patcher.utils.captcha import confirm_with_captcha
+
+    if not path or not os.path.isfile(path):
+        err(t("Antigravity CLI (agy) path is not set or not found.", "未设置或未找到 Antigravity CLI (agy) 路径。"))
+        return False
+
+    hash_before = file_hash(path)
+    info(t(f"Target: {color(path, COLOR_CYAN)}", f"目标路径: {color(path, COLOR_CYAN)}"))
+    hint(t(f"Size: {color(format_bytes(file_size(path)), COLOR_CYAN)}", f"文件大小: {color(format_bytes(file_size(path)), COLOR_CYAN)}"))
+    print()
+
+    write_success = False
+    had_authenticode = False
+    applied = []
+    for attempt in range(2):
+        if is_locked(path):
+            if attempt == 0:
+                warn(t("Binary is locked (Antigravity CLI is running).", "二进制文件被占用（Antigravity CLI 正在运行）。"))
+                if confirmed(t("Would you like to automatically close running agy processes and retry?", "是否自动关闭正在运行的 agy 进程并重试？")):
+                    terminate_processes(["agy"])
+                    import time
+                    time.sleep(1.5)
+                    continue
+            err(t("File is locked — close Antigravity CLI first.", "文件仍被占用 — 请先关闭 Antigravity CLI。"))
+            return False
+
+        try:
+            with _mapped(path) as d:
+                had_authenticode = _has_pe_authenticode(d)
+                orch_state = get_orchestrator_status_from_bytes(d)
+                elig_status = get_status_from_bytes(d)
+        except OSError as e:
+            err(t(f"Read error: {e}", f"读取文件失败: {e}"))
+            return False
+
+        if orch_state == "not_applicable":
+            hint(t(
+                "This agy build does not contain Orchestrator role gates (nothing to unlock).",
+                "当前 agy 构建不含 Orchestrator 角色门控（无需解限）。",
+            ))
+            return True
+        if orch_state == "unknown":
+            err(t(
+                "Unsupported Orchestrator gate layout in this agy binary; refusing to modify.",
+                "当前 agy 二进制中的 Orchestrator 门控结构不匹配，已中止修改。",
+            ))
+            handle_patch_failure()
+            return False
+        if orch_state == "patched":
+            hint(t("agy Orchestrator roles are already unlocked.", "agy 的 Orchestrator 角色限制已解除。"))
+            if not confirm_with_captcha(t("Re-apply Orchestrator unlock anyway?", "是否仍然重新应用 Orchestrator 解限？")):
+                return True
+            ok(t("Orchestrator roles already unlocked (no bytes changed).", "Orchestrator 角色限制已处于解限状态（文件无需变更）。"))
+            return True
+        if orch_state == "partial":
+            hint(t("Partially unlocked — completing missing Orchestrator gate(s).", "检测到部分解限状态 — 正在补齐缺失的 Orchestrator 门控。"))
+
+        refresh_backup = (elig_status == "unpatched" and orch_state == "unpatched")
+        try:
+            _make_backup(path, refresh_allowed=refresh_backup)
+        except (PermissionError, OSError) as e:
+            err(t(f"Backup error: {e}", f"创建备份失败: {e}"))
+            handle_patch_failure()
+            return False
+
+        try:
+            with open(path, "rb") as f:
+                orig = f.read()
+            patched_bytes, _prev, applied = transform_agy_orchestrator(orig)
+            if len(patched_bytes) != len(orig):
+                raise RuntimeError(f"binary size changed ({len(orig)} -> {len(patched_bytes)})")
+            if sys.platform == "darwin":
+                ensure_macos_writable(path)
+            atomic_replace(path, patched_bytes)
+            write_success = True
+            break
+        except PermissionError as e:
+            if attempt == 0:
+                if sys.platform == "darwin":
+                    warn(t(f"Write blocked by macOS (flags/owner): {e}", f"macOS 阻止写入（锁定标志/属主）: {e}"))
+                    ensure_macos_writable(path)
+                    import time
+                    time.sleep(0.5)
+                    continue
+                warn(t(f"Permission denied (file locked): {e}", f"权限被拒绝（文件被占用）: {e}"))
+                if confirmed(t("Would you like to automatically close running agy processes and retry?", "是否自动关闭正在运行的 agy 进程并重试？")):
+                    terminate_processes(["agy"])
+                    import time
+                    time.sleep(1.5)
+                    continue
+            err(t(f"Write error (Permission denied): {e}", f"写入失败（权限不足）: {e}"))
+            handle_patch_failure()
+            return False
+        except OSError as e:
+            if e.errno in (errno.EPERM, errno.EACCES) and attempt == 0 and sys.platform == "darwin":
+                warn(t(f"Write blocked by macOS (flags/owner): {e}", f"macOS 阻止写入（锁定标志/属主）: {e}"))
+                ensure_macos_writable(path)
+                import time
+                time.sleep(0.5)
+                continue
+            err(t(f"Write error: {e}", f"写入失败: {e}"))
+            handle_patch_failure()
+            return False
+        except Exception as e:
+            err(t(f"Write error: {e}", f"写入失败: {e}"))
+            handle_patch_failure()
+            return False
+
+    if not write_success:
+        handle_patch_failure()
+        return False
+
+    hash_after = file_hash(path)
+    resign_macos_bundle(path)
+    resign_macos_binary(path)
+    if os.name == "posix" and copy_to_user_bin:
+        _copy_to_user_bin(path)
+    print()
+    step(t("Unlock Orchestrator roles", "解除 Orchestrator 角色限制"), True, t(f"{len(applied)} item(s)", f"共应用 {len(applied)} 项"))
+    print()
+    panel_rows = [(t("Target", "目标文件"), os.path.basename(path))]
+    for off, desc in applied:
+        panel_rows.append((t("Orchestrator", "编排器门控"), f"{desc} @ 0x{off:x}"))
+    if hash_before and hash_after:
+        panel_rows.append((t("Before", "修补前哈希"), f"{hash_before[:8]}...{hash_before[56:]}"))
+        panel_rows.append((t("After", "修补后哈希"), f"{hash_after[:8]}...{hash_after[56:]}"))
+    print_panel(t("ORCHESTRATOR UNLOCK COMPLETE", "Orchestrator 解限完成"), panel_rows)
+    if os.name == "nt" and had_authenticode:
+        hint(t(
+            "Note: patching invalidates the Windows PE Authenticode signature (restore from .agybak if blocked by Smart App Control / AppLocker).",
+            "提示：字节修补会使原 Windows PE Authenticode 签名失效（若受 Smart App Control / AppLocker 拦截，可通过 .agybak 还原）。",
+        ))
+    hint(t("Restart Antigravity CLI for the change to take effect.", "请重启 Antigravity CLI 使修改生效。"))
+    return True
+
+
 def do_restore_agy(path):
     from patcher.cli import confirmed
 
@@ -692,8 +1090,9 @@ def do_restore_agy(path):
         return
 
     status, _ = get_status(path)
-    if status not in ("patched", "partial"):
-        warn(t("agy is not patched — skipping restore (backup may be a different build).", "agy 当前未打补丁 — 默认跳过还原（备份可能属于其他构建版本）。"))
+    orch_status = get_orchestrator_status(path)
+    if status not in ("patched", "partial") and orch_status not in ("patched", "partial"):
+        warn(t("agy is not patched — skipping restore (backup may be a different build).", "agy 当前未打补丁或解限 — 默认跳过还原（备份可能属于其他构建版本）。"))
         if not confirmed(t("Restore from backup anyway?", "是否仍然强制从备份还原？")):
             hint(t("Restore cancelled.", "已取消还原操作。"))
             return
