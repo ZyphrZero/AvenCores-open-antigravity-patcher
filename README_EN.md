@@ -5,11 +5,11 @@
 [简体中文](./README.md) | **English**
 
 [![Python](https://img.shields.io/badge/Python-3.x-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/Version-1.4.0-2ea44f?style=for-the-badge)](./source/patcher/constants.py)
+[![Version](https://img.shields.io/badge/Version-1.5.0-2ea44f?style=for-the-badge)](./source/patcher/constants.py)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-555555?style=for-the-badge)](#requirements)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](./LICENSE)
 
-An open-source client-side eligibility/region-gate patcher for **Antigravity APP**, **Antigravity IDE**, **Antigravity CLI (`agy`)**, and the **Google Antigravity VS Code extension**, with automatic backups and one-click restore.
+An open-source client-side eligibility/region-gate and Orchestrator role-unlock patcher for **Antigravity APP**, **Antigravity IDE**, **Antigravity CLI (`agy`)**, and the **Google Antigravity VS Code extension**, with automatic backups and one-click restore.
 
 </div>
 
@@ -27,6 +27,7 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity APP
   - [Antigravity APP (`language_server`)](#2-antigravity-app-language_server)
   - [Antigravity CLI (`agy`)](#3-antigravity-cli-agy)
   - [Google Antigravity VS Code Extension](#4-google-antigravity-vs-code-extension)
+  - [Orchestrator Role Unlock (Standalone)](#5-orchestrator-role-unlock-standalone)
 - [Auto-Discovery & Version Detection](#-auto-discovery--version-detection)
 - [Privilege Elevation & macOS Signing](#-privilege-elevation--macos-signing)
 - [Troubleshooting](#-troubleshooting)
@@ -42,12 +43,15 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity APP
 - **Antigravity APP (`language_server`) dual-gate patch**:
   - Machine-code signature patch (`hasValidAuth=true`) for both x86-64 and ARM64;
   - Client-side eligibility gate patch for **Antigravity APP 2.35.1+ (verified through 2.37.0)**: renames `ineligible` to equal-length `inexigible` (10 bytes -> 10 bytes), preserving binary size and all offsets;
-  - Detects `partial` patch states and fills in the missing gate without overwriting an existing pristine `.agybak` backup.
-- **Antigravity IDE (`main.js` + 2.9+ bundled backend) patch**: Bypasses `isGoogleInternal` and clears VS Code bytecode caches; on **Antigravity IDE 2.9+**, also patches the bundled extension loader (`extensions/agy/vscode/extension.js`) and `~/.gemini/bin/agy` backend (`hasValidAuth` + CLI gates), with non-interactive `--check-ide` / `--patch-ide` / `--restore-ide` CLI flags.
-- **Antigravity CLI (`agy`) multi-gate patch**: Removes "Eligibility Check" gates at the machine-code level via `MultiGate` across x86-64 and ARM64 (**verified through CLI 1.5.22** on Linux glibc/musl, macOS, and Windows), covering `IneligibilityFromResult` (`rax` / `w4` / `w8`), inline `handleAuthResult.func1` (`rcx` / `w2`), and `(*AuthStatus).EligibilityError`.
-- **VS Code extension patch (1.12 / 1.13+ minified support)**: Supports both legacy and **minified 1.12.0 / 1.13.0+** `extension.js` installers while patching both `hasValidAuth` and CLI gates in `~/.gemini/bin/agy` (`antigravity`).
+  - Detects `partial` patch states and fills in any missing gate without overwriting an existing pristine `.agybak` backup.
+- **Antigravity IDE (`main.js` + 2.9+ bundled backend) patch**: Bypasses `isGoogleInternal` and clears VS Code bytecode caches; on **Antigravity IDE 2.9+**, also patches the bundled extension loader (`extensions/agy/vscode/extension.js`) and `~/.gemini/bin/agy` backend (`hasValidAuth` + CLI eligibility gates), with non-interactive `--check-ide` / `--patch-ide` / `--restore-ide` CLI flags.
+- **Antigravity CLI (`agy`) multi-gate patch**: Removes "Eligibility Check" gates at the machine-code level via `MultiGate` across x86-64 and ARM64 (**verified through CLI 1.5.22** on Linux glibc/musl, macOS, and Windows), covering `IneligibilityFromResult` (`rax` / `w4` / `w8`), inline `handleAuthResult.func1` (`rcx` / `w2`), `(*AuthStatus).EligibilityError`, and embedded `language_server` auth (`hasValidAuth=true`).
+- **VS Code extension patch (1.12 / 1.13+ minified support)**: Supports both legacy and **minified 1.12.0 / 1.13.0+** `extension.js` installers while patching `hasValidAuth` and CLI eligibility gates in `~/.gemini/bin/agy` (`antigravity`).
+- **Orchestrator role candidate unlock (standalone, menu `5` / `O`)**: Completely decoupled from eligibility `PATCH` (`1`–`4`); can be applied alone or in any order before/after `PATCH` while preserving pristine `.agybak` backups:
+  - **Antigravity APP**: patches the embedded ZIP renderer `main.js` in place (removing the `orchestrator-model-roles` Set filter while preserving `disabled` / `Custom` / coordinator exclusions and per-role default resolution);
+  - **Antigravity CLI (`agy`) & IDE / VS Code bundled backend (`~/.gemini/bin/agy`)**: patches `cli/store/store.newOrchestratorRole` via `AtomicGateGroup` on x86-64 and ARM64 into two disjoint passes (`base == allowed[0]` first to preserve Google's default role model and `high` effort, followed by `base != allowed[0]` to offer all remaining eligible models without duplicates) and patches the embedded `remote-control` Hub `main.js` ZIP in place.
 - **Safe & reversible**: Creates backups (`.bak` / `.agybak` / `.vscodebak`) before modifying files; uses atomic replacement (`tempfile.mkstemp` + `fsync` + `os.replace`) on Linux/macOS (preserves permissions/ownership, refuses symlinks, does not fail on running binaries); automatically ad-hoc re-signs patched binaries/bundles and removes quarantine flags on macOS.
-- **Cross-platform elevation, bilingual UI & update checks**: Built-in **English / Simplified Chinese (`简体中文`)** live UI switching (auto-detects OS locale on first run, toggles anytime via menu `13` / `L` with persistent user settings, or via `--lang en` / `--lang zh`); automatic UAC prompt on Windows, `sudo` relaunch prompt on Linux/macOS, and GitHub release update checks.
+- **Cross-platform elevation, bilingual UI & update checks**: Built-in **English / Simplified Chinese (`简体中文`)** live UI switching (auto-detects OS locale on first run, toggles anytime via menu `14` / `L` with persistent user settings, or via `--lang en` / `--lang zh`); automatic UAC prompt on Windows, `sudo` relaunch prompt on Linux/macOS, and GitHub release update checks.
 
 ---
 
@@ -62,21 +66,23 @@ An open-source client-side eligibility/region-gate patcher for **Antigravity APP
 | Option | Item | Description |
 | --- | --- | --- |
 | **PATCH** | | |
-| `1` | Antigravity IDE patch | Patch Antigravity IDE `main.js` (plus 2.9+ bundled installer & `~/.gemini/bin/agy` backend) |
-| `2` | Antigravity APP patch | Patch Antigravity APP `language_server` (`hasValidAuth` + 2.35.1+ `ineligible` dual gate) |
-| `3` | Antigravity CLI (agy) patch | Patch `agy` / `agy.exe` binary (remove 1.5.22+ multi-gate Eligibility Check) |
-| `4` | Antigravity VS Code Patch | Patch `google.google-antigravity` (including 1.12/1.13+) `extension.js` + `~/.gemini/bin/agy` backend |
+| `1` | Antigravity IDE patch | Patch Antigravity IDE `main.js` (plus 2.9+ bundled installer & `~/.gemini/bin/agy` eligibility gates) |
+| `2` | Antigravity APP patch | Patch Antigravity APP `language_server` (auth + client eligibility gates) |
+| `3` | Antigravity CLI (agy) patch | Patch `agy` / `agy.exe` binary (remove multi-gate Eligibility Check & embedded server auth) |
+| `4` | Antigravity VS Code Patch | Patch `google.google-antigravity` (including 1.12/1.13+) `extension.js` + `~/.gemini/bin/agy` eligibility gates |
+| **ORCHESTRATOR** | | |
+| `5` / `O` | Orchestrator role unlock | **Standalone submenu**: unlock Orchestrator model picker roles individually or in batch for APP (`language_server`), CLI (`agy`), and IDE / VS Code bundled backend (`~/.gemini/bin/agy`), or restore from `.agybak` |
 | **RESTORE** | | |
-| `5` | Antigravity IDE | Restore original `main.js` from backup |
-| `6` | Antigravity APP | Restore original `language_server` from `.agybak` |
-| `7` | Antigravity CLI | Restore original `agy` / `agy.exe` from `.agybak` |
-| `8` | Antigravity VS Code extension | Restore `extension.js` from `.vscodebak` (and optionally `~/.gemini/bin` binary) |
+| `6` | Antigravity IDE | Restore original `main.js` (and 2.9+ bundled backend) from backup |
+| `7` | Antigravity APP | Restore original `language_server` from `.agybak` |
+| `8` | Antigravity CLI | Restore original `agy` / `agy.exe` from `.agybak` |
+| `9` | Antigravity VS Code extension | Restore `extension.js` from `.vscodebak` (and optionally `~/.gemini/bin` binary) |
 | **TOOLS** | | |
-| `9` | Check for updates | Check GitHub for newer releases |
-| `10` | Open GitHub repository | Open the project repository in your browser |
-| `11` | Select custom path | Manually specify the target path (IDE / APP / CLI / VS Code extension) |
-| `12` | About program | Display version and project info |
-| `13` / `L` | Language / 语言切换 | Switch UI between **English** and **Simplified Chinese (`简体中文`)** (saved persistently) |
+| `10` | Check for updates | Check GitHub for newer releases |
+| `11` | Open GitHub repository | Open the project repository in your browser |
+| `12` | Select custom path | Manually specify the target path (IDE / APP / CLI / VS Code extension) |
+| `13` | About program | Display version and project info |
+| `14` / `L` | Language / 语言切换 | Switch UI between **English** and **Simplified Chinese (`简体中文`)** (saved persistently) |
 | **`0`** | **Exit** | Quit the patcher |
 
 ### Running from Command Line
@@ -157,11 +163,11 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 ```
 
 - **IDE 2.9+ bundled backend**: Starting in Antigravity IDE 2.9, the bundled extension `extensions/agy/vscode/extension.js` downloads and spawns `~/.gemini/bin/agy`. The patcher validates all signatures upfront, injects a `.agybak`-guarded early return into the bundled loader (preventing background updates from overwriting the patched binary), and patches both `MANAGER_GATE` (`hasValidAuth=true`) and `CLI_GATE` in `~/.gemini/bin/agy`.
-- **Safe backups & cache cleanup**: Automatically clears `CachedData` and `Code Cache/js`; archives previous backups as `main.js.bak.<timestamp>` when the IDE updates; reversible via **RESTORE → `5`** (or `--restore-ide`).
+- **Safe backups & cache cleanup**: Automatically clears `CachedData` and `Code Cache/js`; archives previous backups as `main.js.bak.<timestamp>` when the IDE updates; reversible via **RESTORE → `6`** (or `--restore-ide`).
 
 ### 2. Antigravity APP (`language_server`)
 
-`language_server` / `language_server.exe` is the compiled Go backend bundled inside Antigravity APP. The patcher handles two gates together:
+`language_server` / `language_server.exe` is the compiled Go backend bundled inside Antigravity APP. The eligibility patch (**PATCH → `2`**) handles two gates together:
 
 1. **Gate 1 — `hasValidAuth=true` (machine-code signature patch via `MultiGate`)**
    - **x86-64** (Windows / Linux x64 / Intel Mac): Replaces `cmp byte ptr [rax+8], 0; je short` with `mov byte ptr [rax+8], 1; nop; nop` (`\xc6\x40\x08\x01\x90\x90`).
@@ -169,7 +175,7 @@ resetIsTierGCPTos(),this.XXX.isGoogleInternal  ->  resetIsTierGCPTos(),true
 2. **Gate 2 — `ineligible -> inexigible` (Antigravity APP 2.35.1+ client gate)**
    - Starting in 2.35.1, the client additionally refuses sign-in with `failure_kind=ineligible` when it matches the `ineligible` protobuf/JSON field, even if `hasValidAuth` is patched.
    - The patcher renames all `ineligible` literals in read-only data to the equal-length `inexigible` (10 bytes -> 10 bytes), keeping the PE/ELF/Mach-O size and all offsets unchanged. Older builds without the literal are left untouched.
-   - **Partial state & backup safety**: If only Gate 1 was previously applied, `get_status()` reports `partial`; running **PATCH → `2`** fills in the missing gate while **preserving the existing pristine `.agybak`**.
+   - **Partial state & backup safety**: If an earlier patcher applied only Gate 1, `get_status()` reports `partial`; running **PATCH → `2`** fills in Gate 2 while **preserving the existing pristine `.agybak`** and without clobbering any standalone Orchestrator unlock.
 
 Verified Antigravity APP builds (for reference only — the patcher scans signatures dynamically):
 
@@ -193,7 +199,7 @@ Verified Antigravity APP builds (for reference only — the patcher scans signat
   - Covers legacy `w1`, CLI 1.2.7+ inline `w2` (`mov w2, #1` / `22 00 80 52`), helper `w4` (`mov w4, #1` / `24 00 80 52`), and **CLI 1.5.22+** helper `w8` (`mov w8, #1` / `28 00 80 52`);
   - `CLI_GATE_ELIG_ERR_ARM64` (CLI 1.5.x+ `(*AuthStatus).EligibilityError`): Writes `mov x0, xzr; mov x1, xzr; ret` (`e0 03 1f aa e1 03 1f aa c0 03 5f d6`) at function entry.
 - **Embedded `language_server` & Authenticode note**: When the monolithic `agy` binary embeds `authclient.(*PersonalAuthValidator).Validate` (present across all 1.5.21 / 1.5.22 builds), the patcher also sets `hasValidAuth=true` to cover `agy remote-control` (Hub / browser view) and `agy acp` server flows. Note that official Windows `agy.exe` builds carry a `Google LLC` Authenticode signature, which is invalidated when bytes are modified (restore from `.agybak` on systems enforcing strict Smart App Control or AppLocker code-signing policies).
-- **Partial-state & backup safety**: Binaries patched by older single-gate patchers report `partial` and are upgraded in place while **preserving the pristine `.agybak`**; reversible via **RESTORE → `7`**. Official CLI release compatibility can be verified via `test-agy/test_cli_releases.py`.
+- **Partial-state & backup safety**: Binaries patched by older single-gate patchers report `partial` and are upgraded in place while **preserving the pristine `.agybak`**; reversible via **RESTORE → `8`**. Official CLI release compatibility can be verified via `test-agy/test_cli_releases.py`.
 
 > For an in-depth `agy` CLI 1.5.21 / 1.5.22 dual-chain architecture, Go `pclntab` symbol table, and cross-platform multi-gate offset baseline, see [docs/agy-cli-technical-summary.md](./docs/agy-cli-technical-summary.md) (in Chinese).
 
@@ -206,7 +212,19 @@ The `google.google-antigravity` extension checks for updates and re-downloads it
    - **Legacy (`< 1.12`)**: Injects a skip-download check after `Checking Antigravity releases...` and forces `isChannelChanged = false`.
 2. **Backend binary patch (`~/.gemini/bin`)**: Patches both `MANAGER_GATE` (`hasValidAuth=true`) and `CLI_GATE` on the downloaded `~/.gemini/bin/agy` (or `antigravity`) binary.
 
-Creates `extension.js.vscodebak` before editing. Run **Developer: Reload Window** in VS Code afterward. Reversible via **RESTORE → `8`**.
+Creates `extension.js.vscodebak` before editing. Run **Developer: Reload Window** in VS Code afterward. Reversible via **RESTORE → `9`**.
+
+### 5. Orchestrator Role Unlock (Standalone)
+
+Orchestrator role candidate unlocking lives in its own dedicated **`ORCHESTRATOR` → `5` / `O`** menu section and reports an independent **`Orch:`** status line under each applicable target, completely decoupled from regular eligibility **`PATCH` (`1`–`4`)**:
+
+- **Independent & order-agnostic**: Can be applied on its own without running `PATCH`, or combined in either order (`PATCH` first or Orchestrator unlock first). Both workflows share and preserve the single pristine `.agybak` backup, so **RESTORE** always recovers exact original bytes from any state.
+- **Antigravity APP (`language_server` embedded renderer `main.js`)**:
+  - Locates the unique deflate-compressed `main.js` inside `language_server`'s embedded ZIP archive and strips the `orchestrator-model-roles` Set check (`var d=new Set(...); ... && d.has(...)`) while keeping `!disabled`, `!isCustom`, `!== UNSPECIFIED`, coordinator exclusions, and default role model resolution intact;
+  - Recompresses `main.js` into the existing ZIP slot with zero-padding and updated local/central CRC32 & size headers so file size and section offsets never change. Pre-Orchestrator builds are skipped automatically (`not_applicable`).
+- **Antigravity CLI (`agy`) & IDE / VS Code bundled backend (`~/.gemini/bin/agy`)**:
+  - **Go CLI (`CLI_ORCH_GATE` / `AtomicGateGroup`)**: Equal-length x86-64 and ARM64 patches on `cli/store/store.newOrchestratorRole` partition eligible catalogue models (`eligibleOrchestratorCandidate` continues to exclude `Custom`, `BYOM`, `MODEL_UNSPECIFIED`, and `gemini-pro-coordinator`/`gemini-pro-orchestrator*`) into two disjoint passes: pass 0 collects `base == allowed[0]` to preserve each role's default model (preferring `high` effort), and pass 1 collects `base != allowed[0]` so every other eligible chat model is offered in both pickers without duplicates. Older CLI builds without Orchestrator skip this gate automatically;
+  - **Embedded Hub UI**: Applies the same in-place `main.js` ZIP role-filter patch to the monolithic `agy` binary to cover `agy remote-control` Hub / browser views.
 
 ---
 
@@ -268,7 +286,7 @@ Resetting the app data directory clears stale tokens and quota bindings; you can
 - Resetting user data does not revert patched `main.js` or `language_server` files.
 
 ### 5. `✗ isGoogleInternal -> true (auth) — pattern not found`
-Almost always caused by auto-discovery picking up an unrelated `main.js` (e.g., from another project in the current working directory). Verify the `Target` path shown in the menu, or use **TOOLS → `11`** to point to the real Antigravity IDE folder.
+Almost always caused by auto-discovery picking up an unrelated `main.js` (e.g., from another project in the current working directory). Verify the `Target` path shown in the menu, or use **TOOLS → `12`** to point to the real Antigravity IDE folder.
 
 ---
 
@@ -320,7 +338,7 @@ From `source/` with your virtual environment activated (commands also listed in 
   pyinstaller --onefile --name="Open_AG_Patcher_macOS" --target-arch universal2 --hidden-import=packaging --hidden-import=packaging.version --hidden-import=packaging.specifiers --hidden-import=packaging.requirements main.py
   ```
 - **Automated multi-platform CI & GitHub Release** ([.github/workflows/release.yml](./.github/workflows/release.yml)):
-  Pushing a version tag (e.g. `git tag v1.4.0 && git push origin v1.4.0`) or running the `Build & Release` workflow via `workflow_dispatch` builds, smoke-tests, and publishes all 5 standalone binaries (`Open_AG_Patcher_Windows.exe`, `Open_AG_Patcher_Windows_arm64.exe`, `Open_AG_Patcher_Linux`, `Open_AG_Patcher_Linux_arm64`, `Open_AG_Patcher_macOS` Universal2) plus `SHA256SUMS.txt`.
+  Pushing a version tag (e.g. `git tag v1.5.0 && git push origin v1.5.0`) or running the `Build & Release` workflow via `workflow_dispatch` builds, smoke-tests, and publishes all 5 standalone binaries (`Open_AG_Patcher_Windows.exe`, `Open_AG_Patcher_Windows_arm64.exe`, `Open_AG_Patcher_Linux`, `Open_AG_Patcher_Linux_arm64`, `Open_AG_Patcher_macOS` Universal2) plus `SHA256SUMS.txt`.
 
 ---
 
@@ -347,14 +365,15 @@ From `source/` with your virtual environment activated (commands also listed in 
 │       ├── i18n.py                             # English / Simplified Chinese i18n & settings persistence
 │       ├── cli.py                              # Interactive CLI menu & user prompts
 │       ├── ide/                                # Antigravity IDE (main.js, 2.9+ bundled backend & direct CLI flags)
-│       ├── manager/                            # Antigravity APP (language_server) discovery & dual-gate patcher
-│       ├── agy/                                # Antigravity CLI (agy) discovery & machine-code patcher
+│       ├── manager/                            # Antigravity APP (language_server) discovery, dual-gate & standalone Orchestrator unlock
+│       ├── agy/                                # Antigravity CLI (agy) discovery, eligibility & standalone Orchestrator unlock
 │       ├── vscode/                             # VS Code extension & ~/.gemini/bin patcher
-│       └── utils/                              # Elevation, atomic replace, macOS signing, hashing & updater
-├── tests/                                      # IDE, bundled backend, loader, i18n & CLI multi-gate unit tests
+│       └── utils/                              # Elevation, atomic replace, embedded UI unlock, signing & updater
+├── tests/                                      # IDE, bundled backend, Orchestrator, i18n & CLI unit tests
 │   ├── test_backend.py
 │   ├── test_i18n.py
-│   └── test_ide.py
+│   ├── test_ide.py
+│   └── test_orchestrator.py
 └── test-agy/
     ├── AGENTS.md                               # CLI signature verification & reverse-engineering guide
     └── test_cli_releases.py                    # Official CLI release signature regression test
@@ -366,4 +385,4 @@ From `source/` with your virtual environment activated (commands also listed in 
 
 - Licensed under **GPL-3.0**. See [LICENSE](./LICENSE) for the full text.
 - Upstream project: [AvenCores/open-antigravity-patcher](https://github.com/AvenCores/open-antigravity-patcher) / [trustybird/AvenCores-open-antigravity-patcher](https://github.com/trustybird/AvenCores-open-antigravity-patcher).
-- Portions of this project incorporate ideas and solutions from [QNIX-Dev/eligibility-antigravity-patcher](https://github.com/QNIX-Dev/eligibility-antigravity-patcher) (MIT License), [Tupopika228/AvenCores-open-antigravity-patcher](https://github.com/Tupopika228/AvenCores-open-antigravity-patcher), and [Fussion-puff/AvenCores-open-antigravity-patcher](https://github.com/Fussion-puff/AvenCores-open-antigravity-patcher) (GPL-3.0), retaining original copyright notices and attribution.
+- Portions of this project incorporate ideas and solutions from [QNIX-Dev/eligibility-antigravity-patcher](https://github.com/QNIX-Dev/eligibility-antigravity-patcher) (MIT License), [Fanch-hui/agy-lab](https://github.com/Fanch-hui/agy-lab) (MIT License, in-place embedded renderer ZIP `main.js` patching concept), [Tupopika228/AvenCores-open-antigravity-patcher](https://github.com/Tupopika228/AvenCores-open-antigravity-patcher), and [Fussion-puff/AvenCores-open-antigravity-patcher](https://github.com/Fussion-puff/AvenCores-open-antigravity-patcher) (GPL-3.0), retaining original copyright notices and attribution.
